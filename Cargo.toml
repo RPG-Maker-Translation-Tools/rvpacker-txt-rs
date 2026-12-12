@@ -1,45 +1,121 @@
 [package]
-name = "rvpacker-txt-rs"
-version = "19.0.0"
+name = "rvpacker-txt-rs-lib"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description.workspace = true
+documentation = "https://docs.rs/rvpacker-txt-rs-lib"
+readme = "README.md"
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+keywords = ["rpgmaker", "translation", "rvpacker", "parser", "text"]
+categories = ["game-development", "parser-implementations"]
+exclude = [
+    "/.github",
+    "/.cargo",
+    "/.gitignore",
+    "/.gitattributes",
+    "/examples",
+    "/tests",
+    "/CHANGELOG.md",
+    "/rustfmt.toml",
+]
+
+[package.metadata.cargo-machete]
+ignored = ["strum", "rm2k-lib"]
+
+[workspace]
+members = [".", "cli", "fuzz"]
+resolver = "3"
+
+[workspace.package]
+version = "20.0.0"
 edition = "2024"
-rust-version = "1.88.0"
+rust-version = "1.89.0"
+authors = ["savannstm <savannstm@gmail.com>"]
+description = "Library that allows you to generate text files from RPG Maker files."
 license = "WTFPL"
-description = "Command-line tool that extracts translatable text from RPG Maker game files and writes translations back."
 repository = "https://github.com/RPG-Maker-Translation-Tools/rvpacker-txt-rs"
+homepage = "https://crates.io/crates/rvpacker-txt-rs-lib"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+
+[workspace.lints.rust]
+# cargo-afl builds with `--cfg fuzzing`; `src/hasher.rs` and the Wolf fuzz hook use it.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [features]
-# gxhash needs AES-NI / Armv8 crypto; without it the maps fall back to rapidhash.
-default = ["gxhash", "mimalloc"]
-gxhash = ["rvpacker-lib/gxhash"]
-mimalloc = ["dep:mimalloc"]
+# Internal hooks enabled by the workspace fuzz package.
+fuzzing = []
+# Maps and sets hash with gxhash, which needs AES-NI / Armv8 crypto.
+gxhash = ["dep:gxhash"]
+serde-csv = ["dep:csv"]
+serde-xml = ["dep:quick-xml"]
+serde-xlsx = ["dep:rust_xlsxwriter", "dep:calamine"]
+serde-yaml = ["dep:yaml_serde"]
 
 [dependencies]
-anyhow = "1.0.104"
-asset-decrypter = { package = "rpgm-asset-decrypter-lib", version = "5.0.0" }
-clap = { version = "4.6.7", features = ["wrap_help", "cargo", "derive"] }
-clap-verbosity-flag = { version = "3.0.4", default-features = false, features = [
-    "tracing",
+bitflags = "2.13.2"
+calamine = { version = "0.40.0", optional = true }
+csv = { version = "1.4.0", optional = true }
+encoding_rs = "0.8.44"
+fenriir = { version = "1.0.0", default-features = false, features = [
+    "lz4-exact",
 ] }
-encoding_rs = "0.8.42"
-mimalloc = { version = "0.1.52", optional = true }
-rpgmad-lib = { version = "7.0.0" }
-rvpacker-lib = { package = "rvpacker-txt-rs-lib", version = "19.0.0", default-features = false, features = [
-    "serde-csv",
-    "serde-xml",
-    "serde-xlsx",
-    "serde-yaml",
+flate2 = { version = "1.1.11", default-features = false, features = [
+    "zlib-rs",
 ] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
-tracing-subscriber = "0.3.23"
-walkdir = "2.5.0"
+gxhash = { version = "3.5.0", features = ["deterministic"], optional = true }
+indexmap = "2.15.0"
+log = "0.4.35"
+marshal-rs = { version = "5.1.1" }
+memchr = "2.8.4"
+num_enum = "0.7.6"
+quick-xml = { version = "0.42.0", optional = true }
+rapidhash = "4.5.1"
+rayon = "1.12.0"
+regex = "1.13.2"
+rm2k-lib = { version = "2.0.0", features = ["serde"] }
+rust_xlsxwriter = { version = "0.105.0", optional = true }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+smallvec = "1.16.6"
+strum = { version = "0.28.0", features = ["derive"] }
+thiserror = "2.0.21"
+yaml_serde = { version = "0.10.7", optional = true }
+
+[dev-dependencies]
+# For the tests over real Wolf RPG Editor games, which unpack them
+fenriir = { version = "1.0.0" }
+proptest = "1.12.0"
 
 [profile.release]
+panic = "abort"
+
+[profile.dist]
+inherits = "release"
+opt-level = 2
+debug = 2
+
+[profile.opt]
+inherits = "release"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
 
-[profile.release.build-override]
+[profile.size]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
 codegen-units = 1
-opt-level = 3
+panic = "abort"
+strip = "symbols"
+
+[lints]
+workspace = true

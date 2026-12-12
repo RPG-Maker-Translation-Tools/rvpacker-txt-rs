@@ -1,0 +1,769 @@
+#![allow(
+    clippy::assert_is_empty,
+    reason = "The assertion directly expresses the expected emptiness."
+)]
+#![allow(
+    clippy::needless_pass_by_value,
+    reason = "Ownership keeps the call site simple and does not require an extra copy."
+)]
+use super::*;
+use crate::archive::tests::{files_under, write_test_archive};
+use encoding_rs::{SHIFT_JIS, UTF_8};
+use rpgmad_lib::Engine;
+use tempfile::tempdir;
+
+fn parse_cli(input: &Path, extra: &[&str]) -> Cli {
+    let input = input.display().to_string();
+    let mut args = vec!["rvpacker-txt-rs", "-i", input.as_str()];
+    args.extend_from_slice(extra);
+    Cli::parse_from(args)
+}
+
+/// An MV/MZ `www` folder with an empty `data/System.json`.
+fn mv_game(root: &Path) -> PathBuf {
+    let input = root.join("www");
+    create_dir_all(input.join("data")).unwrap();
+    write(input.join("data/System.json"), "{}").unwrap();
+    input
+}
+
+/// An XP game whose only content is `Game.rgssad`, holding `entries`.
+fn archive_game(root: &Path, entries: &[(&[u8], &[u8])]) -> PathBuf {
+    let input = root.join("game");
+    create_dir_all(&input).unwrap();
+    write_test_archive(&input.join("Game.rgssad"), entries, Engine::Older);
+    input
+}
+
+#[test]
+fn parse_indices_expands_values_and_ranges() {
+    assert_eq!(parse_indices("0,1,5-8").unwrap(), [0, 1, 5, 6, 7, 8]);
+    assert_eq!(parse_indices(" 2 , 4 - 5 ,, ").unwrap(), [2, 4, 5]);
+    assert!(parse_indices("").unwrap().is_empty());
+}
+
+#[test]
+fn parse_indices_rejects_malformed_and_reversed_input() {
+    for bad in ["5-2", "x", "1-x", "-1", "1.5"] {
+        assert!(parse_indices(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn parse_indices_caps_each_index_at_max_index() {
+    assert_eq!(parse_indices(&MAX_INDEX.to_string()).unwrap(), [MAX_INDEX]);
+    assert_eq!(
+        parse_indices(&format!("0-{MAX_INDEX}")).unwrap().len(),
+        MAX_INDEX as usize + 1
+    );
+
+    let over = MAX_INDEX + 1;
+    for bad in [
+        format!("{over}"),
+        format!("{over}-{}", over + 1),
+        format!("0-{over}"),
+        "0-4294967295".to_string(),
+    ] {
+        let err = parse_indices(&bad).unwrap_err();
+        assert!(err.contains(&MAX_INDEX.to_string()), "{bad}: {err}");
+    }
+}
+
+#[test]
+fn skip_events_splits_sections_and_indices() {
+    let parsed = SkipEvents::from_str(" actors : 0, 1 ; ;items:2 ").unwrap();
+
+    assert_eq!(
+        parsed.0,
+        [("actors".to_string(), vec![0, 1]), ("items".to_string(), vec![2])]
+    );
+    assert!(SkipEvents::from_str("actors").is_err());
+    assert!(SkipEvents::from_str("").unwrap().0.is_empty());
+}
+
+#[test]
+fn skip_files_names_resolve_case_insensitively_and_reject_typos() {
+    let names = [
+        ("actors", FileFlags::Actors),
+        ("armors", FileFlags::Armors),
+        ("classes", FileFlags::Classes),
+        ("commonevents", FileFlags::CommonEvents),
+        ("database", FileFlags::Database),
+        ("enemies", FileFlags::Enemies),
+        ("items", FileFlags::Items),
+        ("map", FileFlags::Map),
+        ("plugins", FileFlags::Scripts),
+        ("scripts", FileFlags::Scripts),
+        ("skills", FileFlags::Skills),
+        ("states", FileFlags::States),
+        ("system", FileFlags::System),
+        ("troops", FileFlags::Troops),
+        ("weapons", FileFlags::Weapons),
+    ];
+    for (name, flag) in names {
+        assert_eq!(FFlags::from_str(name).unwrap().0, flag, "{name}");
+    }
+    assert_eq!(
+        FFlags::from_str(" MAP , items ").unwrap().0,
+        FileFlags::Map | FileFlags::Items
+    );
+    assert!(FFlags::from_str("").unwrap().0.is_empty());
+
+    let err = FFlags::from_str("actress").unwrap_err();
+    assert!(err.contains("actress"), "{err}");
+}
+
+#[test]
+fn skip_event_kinds_resolves_names_and_rejects_unknown_ones() {
+    let root = tempdir().unwrap();
+    let input = mv_game(root.path());
+    let mut cli = parse_cli(&input, &["read"]);
+    let mut start = Instant::now();
+    let session = Session::new(&mut cli, &mut start).unwrap();
+
+    let kinds = session
+        .skip_event_kinds(SkipEvents::from_str("actors:0,1").unwrap())
+        .unwrap();
+    assert_eq!(kinds.len(), 1);
+    assert_eq!(
+        std::mem::discriminant(&kinds[0].0),
+        std::mem::discriminant(&RPGMFileType::Actors)
+    );
+    assert_eq!(kinds[0].1, [0, 1]);
+
+    let err = session
+        .skip_event_kinds(SkipEvents::from_str("actors:0; bogus:2").unwrap())
+        .unwrap_err();
+    assert!(err.to_string().contains("bogus"), "{err}");
+}
+
+fn is_variant(result: Result<RPGMFileType, String>, expected: RPGMFileType) -> bool {
+    matches!(result, Ok(file) if std::mem::discriminant(&file) == std::mem::discriminant(&expected))
+}
+
+#[test]
+fn resolve_file_type_maps_names_per_engine() {
+    let mvmz = [
+        ("Actors", RPGMFileType::Actors),
+        ("armors", RPGMFileType::Armors),
+        ("classes", RPGMFileType::Classes),
+        ("commonevents", RPGMFileType::Events),
+        ("enemies", RPGMFileType::Enemies),
+        ("items", RPGMFileType::Items),
+        ("skills", RPGMFileType::Skills),
+        ("states", RPGMFileType::States),
+        ("troops", RPGMFileType::Troops),
+        ("weapons", RPGMFileType::Weapons),
+    ];
+    for (name, expected) in mvmz {
+        assert!(
+            is_variant(resolve_file_type(name, EngineType::MVMZ), expected),
+            "{name}"
+        );
+    }
+
+    let rm2k = [
+        ("actors", RPGMFileType::Rm2kActors),
+        ("classes", RPGMFileType::Rm2kClasses),
+        ("commonevents", RPGMFileType::Rm2kCommonEvents),
+        ("enemies", RPGMFileType::Rm2kEnemies),
+        ("items", RPGMFileType::Rm2kItems),
+        ("skills", RPGMFileType::Rm2kSkills),
+        ("states", RPGMFileType::Rm2kStates),
+        ("terms", RPGMFileType::Rm2kTerms),
+        ("troops", RPGMFileType::Rm2kTroops),
+    ];
+    for (name, expected) in rm2k {
+        assert!(
+            is_variant(resolve_file_type(name, EngineType::RM2K), expected),
+            "{name}"
+        );
+    }
+
+    for (name, engine) in [
+        ("acts", EngineType::MVMZ),
+        ("terms", EngineType::MVMZ),
+        ("armors", EngineType::RM2K),
+        ("weapons", EngineType::RM2K),
+    ] {
+        assert!(resolve_file_type(name, engine).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn parse_encoding_requires_an_ascii_compatible_codepage() {
+    assert!(parse_encoding("shift_jis").is_ok());
+    assert!(parse_encoding("utf-16le").is_err());
+    assert!(parse_encoding("not-a-codepage").is_err());
+}
+
+#[test]
+fn resolve_encoding_maps_labels_and_ignores_unknown_ones() {
+    assert!(resolve_encoding(None).is_none());
+    assert!(resolve_encoding(Some("bogus-codepage")).is_none());
+    assert_eq!(resolve_encoding(Some("Shift_JIS")), Some(SHIFT_JIS));
+}
+
+#[test]
+fn metadata_round_trips_and_writes_hashes_sorted() {
+    let mut hashes = HashMap::default();
+    hashes.insert("Map002.txt".to_string(), 2);
+    hashes.insert("Actors.txt".to_string(), 1);
+    let metadata = Metadata {
+        duplicate_mode: DuplicateMode::Remove,
+        line_separator: Some("<#>".into()),
+        line_break: None,
+        comment_prefix: Some("<!>".into()),
+        read_encoding: Some("Shift_JIS".into()),
+        map_events: true,
+        hashes: Some(hashes),
+    };
+
+    let json = to_string(&metadata).unwrap();
+    assert!(json.find("Actors.txt").unwrap() < json.find("Map002.txt").unwrap());
+
+    let back: Metadata = from_str(&json).unwrap();
+    assert!(matches!(back.duplicate_mode, DuplicateMode::Remove));
+    assert_eq!(back.line_separator.as_deref(), Some("<#>"));
+    assert_eq!(back.line_break, None);
+    assert_eq!(back.comment_prefix.as_deref(), Some("<!>"));
+    assert_eq!(back.read_encoding.as_deref(), Some("Shift_JIS"));
+    assert!(back.map_events);
+    let hashes = back.hashes.unwrap();
+    assert_eq!(hashes["Actors.txt"], 1);
+    assert_eq!(hashes["Map002.txt"], 2);
+}
+
+#[test]
+fn metadata_without_hashes_writes_null_and_reads_none() {
+    let json = to_string(&Metadata::default()).unwrap();
+
+    assert!(json.contains("\"hashes\":null"));
+    assert!(from_str::<Metadata>(&json).unwrap().hashes.is_none());
+}
+
+#[test]
+fn metadata_without_map_events_reads_as_off() {
+    let parsed: Metadata = from_str(r#"{"duplicateMode":0}"#).unwrap();
+
+    assert!(!parsed.map_events);
+}
+
+#[test]
+fn metadata_without_duplicate_mode_defaults_to_allow() {
+    let parsed: Metadata = from_str("{}").unwrap();
+    assert!(matches!(parsed.duplicate_mode, DuplicateMode::Allow));
+
+    let parsed: Metadata = from_str(r#"{"duplicateMode":1}"#).unwrap();
+    assert!(matches!(parsed.duplicate_mode, DuplicateMode::Remove));
+}
+
+fn merge(
+    extra: &[&str],
+    duplicate_mode: Option<DuplicateMode>,
+    map_events: bool,
+    recorded: Option<Metadata>,
+) -> Metadata {
+    let root = tempdir().unwrap();
+    let input = mv_game(root.path());
+    let mut cli = parse_cli(&input, extra);
+    let mut start = Instant::now();
+    let session = Session::new(&mut cli, &mut start).unwrap();
+
+    session.merge_metadata(duplicate_mode, map_events, recorded)
+}
+
+#[test]
+fn merge_metadata_prefers_cli_then_record_then_defaults() {
+    let mut hashes = HashMap::default();
+    hashes.insert("Actors.txt".to_string(), 7);
+    let recorded = || Metadata {
+        duplicate_mode: DuplicateMode::Remove,
+        line_separator: Some("recorded".into()),
+        map_events: true,
+        hashes: Some(hashes.clone()),
+        ..Metadata::default()
+    };
+
+    let merged = merge(&["read"], None, false, Some(recorded()));
+    assert!(matches!(merged.duplicate_mode, DuplicateMode::Remove));
+    assert_eq!(merged.line_separator.as_deref(), Some("recorded"));
+    assert!(merged.map_events, "a recorded map_events stays on");
+    assert_eq!(merged.hashes.unwrap()["Actors.txt"], 7);
+
+    let merged = merge(
+        &["--line-separator", "cli", "read"],
+        Some(DuplicateMode::Allow),
+        false,
+        Some(recorded()),
+    );
+    assert!(matches!(merged.duplicate_mode, DuplicateMode::Allow));
+    assert_eq!(merged.line_separator.as_deref(), Some("cli"));
+
+    let merged = merge(&["read"], None, false, None);
+    assert!(matches!(merged.duplicate_mode, DuplicateMode::Allow));
+    assert_eq!(merged.line_separator, None);
+    assert!(!merged.map_events);
+    assert!(merged.hashes.is_none());
+
+    assert!(merge(&["read"], None, true, None).map_events);
+}
+
+#[test]
+fn session_rejects_missing_input_missing_output_and_unknown_engine() {
+    let root = tempdir().unwrap();
+    let mut start = Instant::now();
+
+    let mut cli = parse_cli(&root.path().join("missing"), &["read"]);
+    let err = Session::new(&mut cli, &mut start).err().unwrap();
+    assert!(err.to_string().contains("Input directory does not exist"), "{err}");
+
+    let missing = root.path().join("missing-out").display().to_string();
+    let mut cli = parse_cli(root.path(), &["-o", &missing, "read"]);
+    let err = Session::new(&mut cli, &mut start).err().unwrap();
+    assert!(err.to_string().contains("Output directory does not exist"), "{err}");
+
+    let mut cli = parse_cli(root.path(), &["read"]);
+    let err = Session::new(&mut cli, &mut start).err().unwrap();
+    assert!(err.to_string().contains("Couldn't determine game engine"), "{err}");
+}
+
+/// Creates empty `files` under a fresh root and returns the engine the session detects.
+fn detected_engine(files: &[&str]) -> EngineType {
+    let root = tempdir().unwrap();
+    for file in files {
+        let path = root.path().join(file);
+        create_dir_all(path.parent().unwrap()).unwrap();
+        write(path, b"").unwrap();
+    }
+    let mut cli = parse_cli(root.path(), &["read"]);
+    let mut start = Instant::now();
+
+    Session::new(&mut cli, &mut start).unwrap().engine_type
+}
+
+#[test]
+fn session_detects_each_engine_from_its_files() {
+    let cases: [(&[&str], EngineType); 7] = [
+        (&["RPG_RT.ldb", "Data/System.rvdata2"], EngineType::RM2K),
+        (&["Data/System.json"], EngineType::MVMZ),
+        (&["Data/System.rvdata2", "Game.rgss3a"], EngineType::VXAce),
+        (&["Data/System.rvdata2"], EngineType::VXAce),
+        (&["Data/System.rvdata"], EngineType::VX),
+        (&["Data/System.rxdata"], EngineType::XP),
+        (&["Game.rgssad"], EngineType::XP),
+    ];
+    for (files, expected) in cases {
+        assert!(detected_engine(files) == expected, "{files:?}");
+    }
+}
+
+#[test]
+fn session_output_defaults_to_input_with_translation_folder() {
+    let root = tempdir().unwrap();
+    let input = mv_game(root.path());
+    let mut cli = parse_cli(&input, &["read"]);
+    let mut start = Instant::now();
+
+    let session = Session::new(&mut cli, &mut start).unwrap();
+
+    assert_eq!(session.output_dir, input);
+    assert_eq!(session.translation_path, input.join("translation"));
+    assert_eq!(session.source_path, input.join("data"));
+}
+
+#[test]
+fn ini_title_prefers_game_ini_and_falls_back_to_rm2k_ini() {
+    let root = tempdir().unwrap();
+    let xp = root.path().join("xp");
+    create_dir_all(xp.join("Data")).unwrap();
+    write(xp.join("Data/System.rxdata"), b"").unwrap();
+    write(xp.join("Game.ini"), "[Game]\nTitle=Hero\n").unwrap();
+    write(xp.join("RPG_RT.ini"), "[RPG_RT]\nGameTitle=Other\n").unwrap();
+    let mut cli = parse_cli(&xp, &["read"]);
+    let mut start = Instant::now();
+    let session = Session::new(&mut cli, &mut start).unwrap();
+    assert_eq!(session.ini_game_title(true, Some(UTF_8)), "Hero");
+
+    let rm2k = root.path().join("rm2k");
+    create_dir_all(&rm2k).unwrap();
+    write(rm2k.join("RPG_RT.ldb"), b"").unwrap();
+    write(rm2k.join("RPG_RT.ini"), "[RPG_RT]\nGameTitle=Old\n").unwrap();
+    let mut cli = parse_cli(&rm2k, &["read"]);
+    let session = Session::new(&mut cli, &mut start).unwrap();
+    assert_eq!(session.ini_game_title(true, Some(UTF_8)), "Old");
+}
+
+#[test]
+fn ini_title_is_empty_when_off_unencoded_or_missing() {
+    let root = tempdir().unwrap();
+    let mv = mv_game(root.path());
+    let mut cli = parse_cli(&mv, &["read"]);
+    let mut start = Instant::now();
+    let session = Session::new(&mut cli, &mut start).unwrap();
+
+    assert!(
+        session.read_ini_title().is_err(),
+        "MV/MZ carries its title in System.json"
+    );
+    assert_eq!(session.ini_game_title(true, Some(SHIFT_JIS)), "");
+
+    let xp = root.path().join("xp");
+    create_dir_all(xp.join("Data")).unwrap();
+    write(xp.join("Data/System.rxdata"), b"").unwrap();
+    let mut cli = parse_cli(&xp, &["read"]);
+    let session = Session::new(&mut cli, &mut start).unwrap();
+
+    assert!(
+        session.read_ini_title().is_err(),
+        "neither Game.ini nor RPG_RT.ini exists"
+    );
+    assert_eq!(session.ini_game_title(true, Some(UTF_8)), "");
+    write(xp.join("Game.ini"), "[Game]\nTitle=Hero\n").unwrap();
+    assert_eq!(session.ini_game_title(false, Some(UTF_8)), "");
+    assert_eq!(session.ini_game_title(true, None), "");
+}
+
+#[test]
+fn extract_archive_skips_undecodable_names_and_keeps_forward_slashes() {
+    let root = tempdir().unwrap();
+    let input = archive_game(
+        root.path(),
+        &[
+            (&b"\xff\\bad.png"[..], &b"bad"[..]),
+            (&b"Data/Actors.rvdata2"[..], &b"actors"[..]),
+        ],
+    );
+    let mut cli = parse_cli(&input, &["read"]);
+    let mut start = Instant::now();
+    let mut session = Session::new(&mut cli, &mut start).unwrap();
+
+    session.extract_archive(None).unwrap();
+
+    assert_eq!(files_under(&input), ["Data/Actors.rvdata2", "Game.rgssad"]);
+}
+
+#[test]
+fn extract_archive_is_a_no_op_when_the_system_file_exists() {
+    let root = tempdir().unwrap();
+    let input = archive_game(root.path(), &[(&b"Data\\Actors.rvdata2"[..], &b"actors"[..])]);
+    create_dir_all(input.join("Data")).unwrap();
+    write(input.join("Data/System.rxdata"), b"").unwrap();
+    let mut cli = parse_cli(&input, &["read"]);
+    let mut start = Instant::now();
+    let mut session = Session::new(&mut cli, &mut start).unwrap();
+
+    session.extract_archive(None).unwrap();
+
+    assert!(!input.join("Data/Actors.rvdata2").exists());
+}
+
+#[test]
+fn append_refuses_unreadable_metadata() {
+    let root = tempdir().unwrap();
+    let input = mv_game(root.path());
+    create_dir_all(input.join("translation")).unwrap();
+    write(input.join("translation").join(RVPACKER_METADATA_FILE), "{not json").unwrap();
+    let mut cli = parse_cli(&input, &["read", "--mode", "append"]);
+    let mut start = Instant::now();
+    let mut session = Session::new(&mut cli, &mut start).unwrap();
+    let Command::Read(args) = cli.command else {
+        unreachable!()
+    };
+
+    assert!(session.execute_read(args, std::io::empty()).is_err());
+}
+
+#[test]
+fn write_requires_the_translation_folder() {
+    let root = tempdir().unwrap();
+    let input = mv_game(root.path());
+    let mut start = Instant::now();
+
+    let mut cli = parse_cli(&input, &["write"]);
+    let session = Session::new(&mut cli, &mut start).unwrap();
+    let Command::Write(args) = cli.command else {
+        unreachable!()
+    };
+    assert!(session.execute_write(args).is_err());
+}
+
+#[test]
+fn serde_requires_the_translation_folder() {
+    let root = tempdir().unwrap();
+    let input = mv_game(root.path());
+    let mut start = Instant::now();
+
+    let mut cli = parse_cli(&input, &["read"]);
+    let session = Session::new(&mut cli, &mut start).unwrap();
+    assert!(
+        session
+            .execute_serde(&SerdeSubcommand::Export {
+                format: SerdeFormat::Json
+            })
+            .is_err()
+    );
+}
+
+#[test]
+fn serde_export_then_import_restores_translation_text_in_every_format() {
+    // Every variant, so a format added later is round-tripped too.
+    for format in SerdeFormat::value_variants() {
+        let root = tempdir().unwrap();
+        let input = mv_game(root.path());
+        create_dir_all(input.join("translation")).unwrap();
+        let translation = input.join("translation/Actors.txt");
+        // Import writes lines back without a trailing newline, so the fixture uses that canonical form.
+        let text = "Hello<#>Bonjour";
+        write(&translation, text).unwrap();
+        write(input.join("translation/notes.md"), "not translation text").unwrap();
+        let mut cli = parse_cli(&input, &["read"]);
+        let mut start = Instant::now();
+        let session = Session::new(&mut cli, &mut start).unwrap();
+
+        session
+            .execute_serde(&SerdeSubcommand::Export { format: *format })
+            .unwrap();
+        assert!(!input.join(format!("serde/notes.{}", format.extension())).exists());
+        write(&translation, "edited elsewhere").unwrap();
+        session
+            .execute_serde(&SerdeSubcommand::Import { format: *format })
+            .unwrap();
+
+        assert_eq!(read_to_string(&translation).unwrap(), text, "{}", format.extension());
+    }
+}
+
+#[test]
+fn ini_title_with_undecodable_bytes_is_kept_with_replacements() {
+    let root = tempdir().unwrap();
+    let xp = root.path().join("xp");
+    create_dir_all(xp.join("Data")).unwrap();
+    write(xp.join("Data/System.rxdata"), b"").unwrap();
+    write(xp.join("Game.ini"), b"[Game]\nTitle=Bad\xff\n").unwrap();
+    let mut cli = parse_cli(&xp, &["read"]);
+    let mut start = Instant::now();
+    let session = Session::new(&mut cli, &mut start).unwrap();
+
+    let title = session.ini_game_title(true, Some(UTF_8));
+
+    assert!(title.starts_with("Bad") && title.contains('\u{fffd}'), "{title:?}");
+}
+
+#[test]
+fn serde_import_with_a_broken_file_writes_nothing() {
+    let root = tempdir().unwrap();
+    let input = mv_game(root.path());
+    create_dir_all(input.join("translation")).unwrap();
+    let translation = input.join("translation/Actors.txt");
+    write(&translation, "Hello<#>Bonjour\n").unwrap();
+    let mut cli = parse_cli(&input, &["read"]);
+    let mut start = Instant::now();
+    let session = Session::new(&mut cli, &mut start).unwrap();
+    session
+        .execute_serde(&SerdeSubcommand::Export {
+            format: SerdeFormat::Json,
+        })
+        .unwrap();
+    write(input.join("serde/Broken.json"), "{ not json").unwrap();
+    write(&translation, "kept").unwrap();
+
+    let result = session.execute_serde(&SerdeSubcommand::Import {
+        format: SerdeFormat::Json,
+    });
+
+    assert!(result.is_err());
+    assert_eq!(read_to_string(&translation).unwrap(), "kept");
+}
+
+#[test]
+fn serde_import_with_no_matching_file_fails_and_names_the_format() {
+    let root = tempdir().unwrap();
+    let input = mv_game(root.path());
+    create_dir_all(input.join("translation")).unwrap();
+    write(input.join("translation/Actors.txt"), "Hello<#>Bonjour\n").unwrap();
+    let mut cli = parse_cli(&input, &["read"]);
+    let mut start = Instant::now();
+    let session = Session::new(&mut cli, &mut start).unwrap();
+    session
+        .execute_serde(&SerdeSubcommand::Export {
+            format: SerdeFormat::Json,
+        })
+        .unwrap();
+
+    let err = session
+        .execute_serde(&SerdeSubcommand::Import {
+            format: SerdeFormat::Csv,
+        })
+        .unwrap_err();
+
+    assert!(err.to_string().contains("csv"), "{err}");
+}
+
+#[test]
+fn plain_read_preserves_hashes_of_existing_skipped_files() {
+    let root = tempdir().unwrap();
+    let input = mv_game(root.path());
+    write(
+        input.join("data/Actors.json"),
+        r#"[null,{"id":1,"name":"Harold","nickname":"","note":""}]"#,
+    )
+    .unwrap();
+    write(
+        input.join("data/Items.json"),
+        r#"[null,{"id":1,"name":"Potion","description":"","note":""}]"#,
+    )
+    .unwrap();
+
+    let skip = "map,armors,classes,commonevents,enemies,plugins,skills,states,system,troops,weapons";
+    let mut start = Instant::now();
+    let mut cli = parse_cli(&input, &["read", "-s", skip]);
+    let mut session = Session::new(&mut cli, &mut start).unwrap();
+    let Command::Read(args) = cli.command else {
+        unreachable!()
+    };
+    session.execute_read(args, std::io::empty()).unwrap();
+
+    std::fs::remove_file(input.join("translation/items.txt")).unwrap();
+
+    let mut cli = parse_cli(&input, &["read", "-s", skip]);
+    let mut session = Session::new(&mut cli, &mut start).unwrap();
+    let Command::Read(args) = cli.command else {
+        unreachable!()
+    };
+    session.execute_read(args, std::io::empty()).unwrap();
+
+    let metadata = parse_metadata(&input.join("translation").join(RVPACKER_METADATA_FILE))
+        .unwrap()
+        .unwrap();
+    let hashes = metadata.hashes.unwrap();
+    assert!(hashes.contains_key("actors"), "{hashes:?}");
+    assert!(hashes.contains_key("items"), "{hashes:?}");
+}
+
+#[test]
+fn force_read_aborts_unless_confirmed() {
+    let root = tempdir().unwrap();
+    let input = mv_game(root.path());
+    let mut cli = parse_cli(&input, &["read", "--mode", "force"]);
+    let mut start = Instant::now();
+    let mut session = Session::new(&mut cli, &mut start).unwrap();
+    let Command::Read(args) = cli.command else {
+        unreachable!()
+    };
+
+    let result = session.execute_read(args, &b"n\n"[..]);
+
+    assert!(result.is_err());
+    assert!(!input.join("translation").exists());
+}
+
+#[test]
+fn serde_import_requires_an_export_first() {
+    let root = tempdir().unwrap();
+    let input = mv_game(root.path());
+    create_dir_all(input.join("translation")).unwrap();
+    let mut cli = parse_cli(&input, &["read"]);
+    let mut start = Instant::now();
+    let session = Session::new(&mut cli, &mut start).unwrap();
+
+    assert!(
+        session
+            .execute_serde(&SerdeSubcommand::Import {
+                format: SerdeFormat::Json
+            })
+            .is_err()
+    );
+}
+
+#[test]
+fn append_without_ignore_updates_translations() {
+    let root = tempdir().unwrap();
+    let input = mv_game(root.path());
+    write(
+        input.join("data/Actors.json"),
+        r#"[null,{"id":1,"name":"Harold","nickname":"","note":""}]"#,
+    )
+    .unwrap();
+    let mut start = Instant::now();
+
+    let skip = "map,armors,classes,commonevents,enemies,items,plugins,skills,states,system,troops,weapons";
+    let mut cli = parse_cli(&input, &["read", "-s", skip]);
+    let mut session = Session::new(&mut cli, &mut start).unwrap();
+    let Command::Read(args) = cli.command else {
+        unreachable!()
+    };
+    session.execute_read(args, std::io::empty()).unwrap();
+
+    let actors_txt = input.join("translation/actors.txt");
+    assert!(read_to_string(&actors_txt).unwrap().contains("Harold<#>"));
+    assert!(!input.join("translation/.rvpacker-ignore").exists());
+
+    let mut cli = parse_cli(&input, &["read", "-s", skip, "--mode", "append"]);
+    let mut session = Session::new(&mut cli, &mut start).unwrap();
+    let Command::Read(args) = cli.command else {
+        unreachable!()
+    };
+    session.execute_read(args, std::io::empty()).unwrap();
+
+    assert!(read_to_string(&actors_txt).unwrap().contains("Harold<#>"));
+}
+
+#[test]
+fn purge_requires_the_translation_folder() {
+    let root = tempdir().unwrap();
+    let input = mv_game(root.path());
+    let mut start = Instant::now();
+
+    let mut cli = parse_cli(&input, &["purge"]);
+    let session = Session::new(&mut cli, &mut start).unwrap();
+    let Command::Purge(args) = cli.command else {
+        unreachable!()
+    };
+
+    assert!(session.execute_purge(args).is_err());
+    assert!(!input.join("translation").exists());
+}
+
+#[test]
+fn resolve_encoding_rejects_non_ascii_compatible_labels() {
+    assert!(resolve_encoding(Some("utf-16le")).is_none());
+    assert!(resolve_encoding(Some("iso-2022-jp")).is_none());
+    assert!(resolve_encoding(Some("shift_jis")).is_some());
+}
+
+#[test]
+fn apply_format_overrides_rejects_invalid_and_equal_markers() {
+    let empty = String::new();
+    let newline = "a\nb".to_owned();
+    let cr = "a\rb".to_owned();
+    let eq = "||".to_owned();
+    let default_break = r"\#".to_owned();
+
+    assert!(apply_format_overrides(Some(&empty), None, None).is_err());
+    assert!(apply_format_overrides(None, Some(&newline), None).is_err());
+    assert!(apply_format_overrides(None, None, Some(&cr)).is_err());
+    assert!(apply_format_overrides(Some(&eq), Some(&eq), None).is_err());
+    assert!(apply_format_overrides(Some(&default_break), None, None).is_err());
+}
+
+#[test]
+fn extract_archive_updates_paths_for_lowercase_data_dir() {
+    let root = tempdir().unwrap();
+    let input = archive_game(root.path(), &[(&b"data/System.rxdata"[..], &b"sys"[..])]);
+    let mut cli = parse_cli(&input, &["read"]);
+    let mut start = Instant::now();
+    let mut session = Session::new(&mut cli, &mut start).unwrap();
+
+    session.extract_archive(None).unwrap();
+
+    assert!(session.source_path.exists());
+    assert!(session.system_file_path.exists());
+}
+
+#[test]
+fn parse_marker_rejects_empty_and_multiline() {
+    assert_eq!(parse_marker("||").as_deref(), Ok("||"));
+    assert!(!parse_marker("").unwrap_err().is_empty());
+    assert!(!parse_marker("a\nb").unwrap_err().is_empty());
+}

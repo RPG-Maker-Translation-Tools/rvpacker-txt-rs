@@ -1,71 +1,151 @@
+## 20.0.0
+
+### Breaking
+
+- Removed the unused `FieldNames` trait (`FileFlags::FIELDS`).
+- Aligned `Base::begin_rm2k_maps` / `Base::process_rm2k_map` with `Base::begin_maps` / `Base::process_map` (moving the optional `translation` argument to `begin_rm2k_maps`) and cached the `RPG_RT.lmt` lookup index across RM2K map runs.
+
+- `Error` and `RPGMFileType` are `#[non_exhaustive]`, so a `match` on them needs a wildcard arm. Added `Error::DuplicateMap`, `Error::Rm2kDialogueTooLong` and `RPGMFileType::Rm2kBattleCommands`.
+- Removed the `FileFlags::map()`-style function forms. Use the constants, such as `FileFlags::Map`. Removed `core::IgnoreEntry::with_capacity`; use `IgnoreEntry::default()`.
+- `set_line_separator` and `set_line_break` panic if both markers would be equal, and every marker setter panics on a marker containing a carriage return. To swap the markers, use the new `set_markers`.
+- `Base::process_rm2k_map` requires `Base::begin_rm2k_maps` (`Error::MapsNotBegun` otherwise).
+- Errors about a malformed translation file and `json::write` parse errors come wrapped in `Error::InFile` with the file name, so matching `Error::InvalidTranslation` or `Error::DuplicateSection` directly no longer works. Match `error.innermost()` instead. `get_save_summary` returns `Error::InvalidSave` for files that are not saves.
+- Script rebuilds reject nonempty files with missing headers and text before the first script header. A `Scripts` file that holds no array is rejected, and all scripts of one file may unpack to at most 256 MiB together.
+- Map discovery rejects duplicate map IDs, RM2K writeback rejects a file that `rm2k-lib` had to repair (reading accepts it), RM2K translations longer than four lines produce `Error::Rm2kDialogueTooLong`, which holds the message's source text and stops the write, so maps written before it stay in the output, and the binary JSON converter rejects MV/MZ output.
+- Purge drops sections left with nothing: their `ID`, `NAME` and `ORDER` lines go too, and so do untranslated map display names. It refuses to overwrite an unreadable ignore file, and unreadable folder entries fail the run.
+- CSV and XLSX import reject translations typed into comment rows, filled cells past `translation_count`, and dates; XLSX import also rejects number, boolean and error cells. XML import rejects incomplete files, non-XML files, unknown elements, and stray text. Line breaks inside a cell are imported as they are: type the line break marker.
+- `Processor::hashes` is an opaque cache: it also holds internal keys, which start with a dot, and is cleared when the crate version or an extraction input changes, `Processor::game_title` among them. Files are re-read once after an upgrade. Set the source title again before a read.
+- Translation files: dialogue rows keep blank lines, maps can hold `EVENT ID`, `EVENT NAME` and `EVENT POS` lines that scope the rows after them, and RM2K projects with battle commands get `battlecommands.txt`. Files made by an older version still work. A tool that edits the files itself must leave unknown comment lines in place.
+- MV/MZ script continuation lines (command 655) are code, not text, and are no longer extracted. Append moves existing rows for them to the leftovers, and writeback stops applying them. MZ speaker names, and XP/VX/VX Ace text containing `---` in the middle, are extracted as new rows.
+- A missing `.rvpacker-ignore` no longer fails a run with `BaseFlags::Ignore`; it is treated as empty.
+
+### Added
+
+- RPG Maker 2003 battle command names round-trip through `battlecommands.txt`.
+- Maps can keep distinct translations for each event.
+- Added `set_markers` to update the line separator, line break marker and comment prefix atomically (allowing `--line-separator` and `--line-break` defaults to be swapped).
+- Added `Error::innermost`, which sees through `Error::InFile` wrappers.
+- Re-exported `find_ignoring_case` at the crate root and under `core`.
+- The save summary reads native MZ saves.
+- `"read".parse::<Mode>()` works.
+- Added `processors::write_translation_file`, which writes a translation file through a synced temporary file and a rename.
+
+### Changed
+
+- Fuzz targets now share the main Cargo workspace, lockfile and lint settings.
+- Loaded Marshal files via `marshal_rs::load_as` / `load_many_as` using Ruby `1.8.1` for XP/VX and Ruby `1.9.2` for VX Ace.
+- Avoided overwriting `RPG_RT.ldb` during RM2K `Write` runs when loaded `.txt` files have no applied translations, and avoided creating an empty `output/js` directory during MV/MZ `Write` runs when `plugins.txt` has no translations.
+- Skipped reloading and rewriting `maps.txt` in `DuplicateMode::Allow` incremental `append` runs when `MapInfos`/`RPG_RT.lmt` and all maps are unchanged.
+- Loaded `RPG_RT.lmt` non-strictly on `Mode::Write` since it is never saved back.
+- Made `EngineType::from_extension` case-insensitive.
+- Kept explicit `UTF-8` `read_encoding` on the zero-copy UTF-8 path for Marshal strings and scripts, and avoided redundant ignore-map key building when not reading with `BaseFlags::Ignore`.
+- Fuzzing runs daily for three hours per target in its own workflow. It now covers Wolf RPG files, append reads, ignore files, duplicate removal and Shift_JIS, with dictionaries for the translation format.
+
+- Purge keeps completed translations for removed entries, puts the comments of a removed line with the next line it keeps under that line's event header, and keeps the untranslated RM2K game title, as on other engines.
+- A purge that fails partway has already recorded the removed lines in `.rvpacker-ignore`, and `Mode::Purge` with `BaseFlags::CreateIgnore` omits empty or unchanged `.rvpacker-ignore` rewrites.
+- Append refreshes text when extraction inputs or map metadata change (even after a game write), keeps lines the game no longer has in their file order instead of reshuffling them on every run, and keeps the rows of dialogues translated before blank lines were kept.
+- Appending with `map_events` off to a file made with it on keeps the per-event translations.
+- Overlapping translation jobs serialize their updates and use separate temporary files.
+- `Mode::Write` skips redundant map reads, metadata updates and translation flushes, and skips unmodified maps whose `IN-GAME DISPLAYED NAME` translation no longer matches the map's display name.
+- RM2K export skips existing destinations before parsing their sources, and RM2K writeback preserves existing output when selected translation files are missing.
+- Added RM2K dialogue lines use continuation commands, and VX Ace dialogue respects the selected output encoding.
+- A game title set by the caller is written even when its line in `system.txt` is untranslated.
+- `json::write` handles every `.rb` file as scripts, `json` batch walkers skip matching subdirectories, and XLSX export formats text columns as text.
+- `Processor`, `filter_maps`, `filter_other`, `json::generate` and `json::generate_file` match game file names and extensions case-insensitively on case-sensitive filesystems.
+- Append hash caching ignores the order of `Processor::skip_maps` and `Processor::skip_events`, and with `DuplicateMode::Remove` an append read no longer holds every map file in memory while checking for changes.
+- Saving through a symbolic link keeps the link, and Unix file permissions are kept.
+
+### Fixed
+
+- Pruned deleted maps' hashes under `DuplicateMode::Allow` so restoring a previously removed map re-extracts it on `append` reads.
+- Stopped extracting write-only `402` (`Code::Choice`) branch labels during reads and editor-only RM2K troop and common event names as translatable lines.
+- Ignored trailing whitespace on `<!>EVENT ID` metadata lines so event scoping is preserved, fixed deduplicated `append` reads emitting empty section and `EVENT ID` headers when a map's lines are already owned by a skipped map, and cleared stale `<!>NAME` and `<!>IN-GAME DISPLAYED NAME` metadata headers on `append` reads when the source name or display name becomes empty.
+- Fixed parsing `NAME`/`ORDER` metadata when `comment_prefix` contains `line_separator`.
+- Returned updated output on `append` reads (such as with `BaseFlags::SkipObsolete`) when data files, `plugins.js`, or `Scripts` contain no remaining extracted lines.
+- Restored `Processor::game_title` alongside `Processor::hashes` if a `Processor::process` run fails.
+- Stopped truncating 64-bit integers to `i32` in `core::get_entity_values`.
+- Fixed VX Ace `Scripts.rvdata2` decoding to honor its declared UTF-8 encoding even when a legacy `read_encoding` is set, and stripped trailing `\r\n` when writing CRLF-edited `Scripts.rb` files back to `Scripts.rxdata`/`.rvdata`/`.rvdata2`.
+- Avoided doubling leading whitespace on `message1`..`message4` writeback when the translation already includes it.
+- Skipped empty or whitespace-only values under `LATIN*` keys and supported UTF-8 BOM right before `plugins = [...]` declarations in `plugins.js`.
+- Required exact `Ignore Entry` header markers in `.rvpacker-ignore` and restricted event-header comment handling to map translation files.
+- Skipped `rm2k-lib`'s `"default_term"` sentinel on EasyRPG database term fields during RM2K extraction and writeback.
+- Rejected self-closing `<entry/>` elements without `<source>` in `serde::import_xml`, stripped UTF-8 BOM in `serde::import_json`, and rejected CSV and XLSX rows whose `translation_count` exceeds the row's translation columns instead of truncating them.
+- Append and purge preserve alternate translations and translation file lines that lack a separator, and no longer strip the `<#>` separator from rows with an empty source.
+- Multiline text and display names on eventless maps round-trip; message boxes preserve blank lines; names containing line breaks stay on one comment line; and custom separators containing `:` parse correctly.
+- Shared Ruby strings keep every occurrence, and Ruby writeback preserves shop quoting and unnamed script translations, escapes trailing backslashes, and rewrites large scripts in one pass. Battle messages retain their leading whitespace.
+- Cached append keeps translations still used in another map, duplicate removal respects separate system, script, plugin and RM2K terms sections, and with duplicates removed, append no longer repeats the lines of skipped maps and entries under other sections.
+- A line repeated within a section no longer lets an empty copy erase its translation, and with duplicates removed, append no longer replaces a translated line with an empty copy of it.
+- Append keeps a removed map's translated display name when its last translation column is empty, and stale display-name translations leave renamed maps alone.
+- A blank or broken line no longer erases the comments and map display name translation above the next entry, and a comment that only starts like a metadata line (`<!>IDEAS`, `<!>NAMES`) no longer fails the whole file.
+- A byte order mark no longer drops the first `.rvpacker-ignore` section or the first script of a `.rb` export, and JSON conversion accepts a byte order mark.
+- Map discovery ignores backups, `RPG_RT.ldb` and `RPG_RT.lmt` are found whatever their case, RM2K map names are matched case-insensitively, and linked data files are processed.
+- VX Ace catalog names honor their encoding tags, and unrecognized VX Ace encoding tags fall back to `read_encoding`.
+- Repeated `skip_events` kinds are combined, changing `Base::engine_type` takes effect, and a decoding error no longer carries over to the next file.
+- JSON conversion names the file that failed to convert, and RM2K decoding errors name `RPG_RT.ldb` or `RPG_RT.lmt`.
+- Translation imports preserve multiline variants and XML CDATA, and CSV and XLSX imports skip empty rows.
+- Updated RM2K loading for `rm2k-lib` v2 (`DiagSink::latched`), skipped JS comments when locating `$plugins =` in `plugins.js` (a comment after the plugin array no longer fails the parse), rejected duplicate `<source>`, `<comment>` inside `<entry>`, and trailing elements in XML import, and avoided reading and hashing deduplicated maps twice on cached append.
+- Fixed exporting and importing a translation file could lose a U+FEFF character that starts a line after blank lines.
+- Fixed a build error when reading party members from XP, VX and VX Ace saves.
+
+### CLI
+
+- Release builds now check the package version, run tests and verify packaging tool downloads.
+- Validated `--line-separator`, `--line-break` and `--comment-prefix` (and `.rvpacker-metadata` marker values) before applying them atomically with `set_markers`, fixing panics on invalid markers or swapped defaults.
+- Plain `read` now preserves recorded file hashes of untouched translation files in `.rvpacker-metadata` instead of clearing them.
+- `archive encrypt` deduplicates directories listed under different casings (e.g. `-E data` and `--additional-encrypt-dirs data`) on Windows.
+- Resolved game/archive/INI/data directory names case-insensitively and refreshed `source_path` after extracting an archive, so archive-only games with lowercase `data/` work on case-sensitive filesystems.
+- `archive encrypt` resolves standard asset directories case-insensitively on case-sensitive filesystems.
+- `json generate` and `json write` read `.rvpacker-metadata` for unset format markers and `--read-encoding`.
+- Rejected non-ASCII-compatible `readEncoding` values loaded from `.rvpacker-metadata`.
+- Refused pre-existing symlinks along extracted destination paths in `archive decrypt` and archive-backed `read`/`json generate`.
+- `serde export` and `serde import` apply `.rvpacker-metadata` and CLI format marker overrides (`--line-separator`, `--line-break`, `--comment-prefix`), and `serde import` locks and writes `.txt` files atomically.
+- `json generate` and `json write` respect `-o`/`--output-dir`.
+- `read` acquires `.rvpacker-lock` around reading and writing `.rvpacker-metadata` atomically.
+- `purge` fails when the `translation` directory does not exist instead of creating an empty lock directory.
+- Updated `asset` subcommands for `rpgm-asset-decrypter-lib` v6.0.0 (`set_key_from_content`, `validate_content`, `encrypt_in_place`).
+- Metadata files without `duplicateMode` now load.
+- Index and range values above 65,536 are rejected with an error.
+- `--skip-files database` is accepted only for RM2K and fails with an error on other engines.
+- `serde import` fails with an error when no file matches the format.
+- `archive encrypt` removes its temporary file when it fails.
+- `archive decrypt` writes nothing when an entry would escape the output folder, such as with `..` components or absolute paths.
+- `archive encrypt -o` now appends the archive filename for non-existent output directories and trailing slashes instead of misinterpreting them as file names.
+- `serde export` and `serde import` match file extensions case-insensitively.
+
+## 19.0.1
+
+### serde
+
+- A carriage return at the end of a line is a line ending, so the CSV, XML, JSON, YAML and XLSX exports drop it. Text that ends a line in a carriage return no longer changes on each export and import.
+
 ## 19.0.0
 
-- Added the `asset` command, which decrypts and encrypts RPG Maker MV/MZ images and audio without parsing a game.
-- Added the `archive` command, which decrypts and encrypts RPG Maker `.rgss` archives without parsing a game.
-- Added `--archive-read-encoding`, which sets the encoding of file names inside an archive separately from `--read-encoding`.
-- **Breaking:** `--skip-events` file names must now match exactly, ignoring case. Partial or misspelled names such as `acts` are an error instead of being matched by their first letters.
-- **Breaking:** `--mode append` keeps translations for text no longer in the game instead of removing them. Add `--skip-obsolete` to remove them.
+### Breaking
 
-### From rpgm-asset-decrypter-lib v5.0.0
+- `core::Base::new` uses `DuplicateMode::Allow`, as `Processor` does. Set `duplicate_mode` to `Remove` if you relied on the old default.
+- Map and event ids are `u32`, so `Processor::skip_maps`, `Processor::skip_events`, `Base::skip_maps`, `Base::skip_events` and `Base::parse_map_id` use `u32` instead of `u16`. Ids above 65,535 work.
+- `content_hash` always uses rapidhash instead of gxhash, so every hash you stored from an earlier version is invalid: the first append after upgrading re-reads every file once, and the new hashes must be stored in place of the old.
+- `Mode::Write` with no `output_path` writes to `./output` instead of the current directory.
+- `read_encoding: None` used to guess each text's encoding, for XP/VX and RM2K/2003. It now means UTF-8 everywhere, and nothing is guessed. That includes `get_rm2k_entity_name` and `get_rm2k_system_graphic_name`, which decode UTF-8 for `None`. Text that doesn't decode fails with `Error::InvalidText`.
+- `Error` has seven new variants: `InvalidText`, `UnmappableText`, `InFile`, `DuplicateSection`, `MapsNotBegun`, `UnsupportedWriteEncoding` and `UnsupportedEngine`. Exhaustive `match` statements need new arms.
+- `core::Base::set_write_encoding` returns `Result`, and fails with `Error::UnsupportedWriteEncoding` for an encoding that can only decode, such as UTF-16. `Processor::process` returns the same error for such a `write_encoding`.
+- `core::get_entity_values` takes a `read_encoding` after the engine and decodes untagged Marshal text with it.
+- `json::generate_file` and `json::generate` take a `read_encoding` for `Scripts`, and `json::write` takes a `write_encoding`. `json::write` with `EngineType::RM2K` returns `Error::UnsupportedEngine` instead of panicking.
+- A translation file with two sections of the same id fails with `Error::DuplicateSection`, instead of the second replacing the first.
+- The sections of `Scripts` and `plugins.js` are matched to the game's scripts and plugins by name, not position, so inserting or reordering one no longer shifts the translations after it. New entries get ids past the existing ones. A translation file made by an earlier version is matched by its `<!>NAME` lines.
+- A trailing `if(...)` on XP/VX/VX Ace text is part of the text instead of being cut off, so existing translations of such lines no longer match. `core::text::ends_with_if_index` is removed.
+- VX Ace `\et[n]` speaker codes stay in the source text instead of being cut off, so existing translations of those lines no longer match. Append, then translate them again.
+- `set_line_separator`, `set_line_break` and `set_comment_prefix` panic on an empty value or one with a line feed.
 
-- **Breaking:** `FileType` variants are renamed to `Png`, `Ogg` and `M4a`.
-- **Breaking:** `encrypt` and `encrypt_in_place` now take a `FileType` as their second argument, and the data is checked against it.
-- **Breaking:** `FileType` and `Error` are now `#[non_exhaustive]`.
-- **Breaking:** `DECRYPTED_ASSETS_EXTS` is renamed to `DECRYPTED_ASSET_EXTS`.
-- **Breaking:** Converting a string to a `FileType` now fails with `Error::UnsupportedExtension` instead of a string error.
-- Decrypting a file encrypted with a different key than the decrypter's now returns `KeyMismatch` instead of corrupt output.
-- Encrypting data that doesn't look like its declared file type now fails with `InvalidContent`.
-- Parsing a `FileType` from an extension now ignores case, so `RPGMVP` is accepted.
-- Added `decrypt_keyed` and `decrypt_in_place_keyed`, which take `&self`, so a keyed decrypter can be shared between threads.
-- Added `decrypted_extension` and `encrypted_extension` to `FileType`.
-- `key()` now always returns lowercase hex, even if the key was set in uppercase.
-- The free `decrypt_in_place` function now returns the decrypted data as a slice.
-- The minimum supported Rust version is now 1.81, up from 1.77.
-- Fixed: a key derived from an M4A file could corrupt PNG and OGG files decrypted after it with the same `Decrypter`. Those files now derive their own key, and the `*_keyed` methods return `KeyMismatch` for them.
-- Deriving a key from an M4A file now fails with `InvalidContent` when no box follows the type box, instead of assuming a 28-byte header.
+### Translation files
 
-### From rpgmad-lib v7.0.0
-
-- **Breaking:** `Decrypter` is removed. Use `decrypt` to read an archive and `encrypt` or `encrypt_to_vec` to write one.
-- **Breaking:** `Engine::VXAce` is now `Engine::Vxace`, and `Engine.VXAce` is now `Engine.Vxace` in JavaScript. Rename it in your code.
-- **Breaking:** The C `rpgmard_encrypt` and `rpgmard_encrypted_buffer_size` functions no longer take a scratch buffer, and the decrypter size and alignment functions are removed.
-- **Breaking:** The C `rpgmard_archive_entry_size` and `rpgmard_archive_entry_align` functions and the `RPGMARD_STATUS_SCRATCH_TOO_SMALL` status are removed.
-- **Breaking:** `ExtractError` and `EncryptError` are now `non_exhaustive`, and `Truncated` and `Corrupt` carry a byte offset. Update matches on them.
-- Added streaming decryption and encryption for Rust, so archives can be read and written without loading them fully into memory.
-- Added `encrypt_to_vec`, which returns a finished archive without sizing a buffer by hand.
-- Added a way to get an engine from a file extension such as `.rgss3a`.
-- Added checks for archive paths that would escape the output folder, such as `..` components or absolute paths.
-- Added an `alloc` feature so `no_std` projects can use `encrypt_to_vec`.
-- Added `rpgmard_status_message` to C, which describes any status code.
-- Added `rpgmard_decrypter_entries_left` to C, which reports how many entries remain.
-- Fixed `encryptArchive` in JavaScript returning a zero-filled buffer for archives over 4 GiB. It now throws.
-- Sped up decrypting and encrypting archives.
-- Archives with more than 1,048,576 entries are now rejected with an error, both when reading and when writing (`EncryptError::TooManyEntries` and `RPGMARD_STATUS_TOO_MANY_ENTRIES`).
-- `path_components` and the examples now say that Shift JIS names must be decoded to UTF-8 first. Splitting the raw bytes put some Japanese file names in the wrong folder.
-- `encryptArchive` in JavaScript consumes the `ArchiveEntry` objects you pass it. Create new ones for each call.
-- `encryptArchive` in JavaScript reserves its output up front and reads each entry in chunks, so large archives use less memory.
-- The minimum supported Rust version is now 1.81, up from 1.77.
-
-### From rvpacker-txt-rs-lib v19.0.0
-
-- **Breaking:** `core::Base::new` uses `DuplicateMode::Allow`, as `Processor` does. Set `duplicate_mode` to `Remove` if you relied on the old default.
-- **Breaking:** Map and event ids are `u32`, so `Processor::skip_maps`, `Processor::skip_events`, `Base::skip_maps`, `Base::skip_events` and `Base::parse_map_id` use `u32` instead of `u16`. Ids above 65,535 work.
-- **Breaking:** `content_hash` always uses rapidhash instead of gxhash, so every hash you stored from an earlier version is invalid: the first append after upgrading re-reads every file once, and the new hashes must be stored in place of the old.
-- **Breaking:** `Mode::Write` with no `output_path` writes to `./output` instead of the current directory.
-- **Breaking:** `read_encoding: None` used to guess each text's encoding, for XP/VX and RM2K/2003. It now means UTF-8 everywhere, and nothing is guessed. That includes `get_rm2k_entity_name` and `get_rm2k_system_graphic_name`, which decode UTF-8 for `None`. Text that doesn't decode fails with `Error::InvalidText`.
-- **Breaking:** `Error` has seven new variants: `InvalidText`, `UnmappableText`, `InFile`, `DuplicateSection`, `MapsNotBegun`, `UnsupportedWriteEncoding` and `UnsupportedEngine`. Exhaustive `match` statements need new arms.
-- **Breaking:** `core::Base::set_write_encoding` returns `Result`, and fails with `Error::UnsupportedWriteEncoding` for an encoding that can only decode, such as UTF-16. `Processor::process` returns the same error for such a `write_encoding`.
-- **Breaking:** `core::get_entity_values` takes a `read_encoding` after the engine and decodes untagged Marshal text with it.
-- **Breaking:** `json::generate_file` and `json::generate` take a `read_encoding` for `Scripts`, and `json::write` takes a `write_encoding`. `json::write` with `EngineType::RM2K` returns `Error::UnsupportedEngine` instead of panicking.
-- **Breaking:** A translation file with two sections of the same id fails with `Error::DuplicateSection`, instead of the second replacing the first.
-- **Breaking:** The sections of `Scripts` and `plugins.js` are matched to the game's scripts and plugins by name, not position, so inserting or reordering one no longer shifts the translations after it. New entries get ids past the existing ones. A translation file made by an earlier version is matched by its `<!>NAME` lines.
-- **Breaking:** A trailing `if(...)` on XP/VX/VX Ace text is part of the text instead of being cut off, so existing translations of such lines no longer match. `core::text::ends_with_if_index` is removed.
-- **Breaking:** VX Ace `\et[n]` speaker codes stay in the source text instead of being cut off, so existing translations of those lines no longer match. Append, then translate them again.
-- **Breaking:** `set_line_separator`, `set_line_break` and `set_comment_prefix` panic on an empty value or one with a line feed.
 - A line before the first `<!>ID` line is logged instead of ignored silently.
 - A file saved with a byte order mark, as Notepad does, no longer loses its first section.
 - Append keeps what the game no longer has, instead of dropping it: translations of removed entries (under their own `<!>ID` header, not the previous section's), whole sections of removed entries and maps (after the others, unless `BaseFlags::SkipObsolete` is set), and comments after a section's last entry or in a section without entries.
 - Files are written through a temporary file, flushed, then renamed, so an interrupted write keeps the previous file. This applies to translation files, game data files and `json` output.
+
+### Reading and writing
+
 - XP/VX text, map names and display names that happen to be valid UTF-8 honour `read_encoding`. A VX Ace string's declared encoding wins over bytes that happen to be valid UTF-8.
 - Text that can't be encoded in `write_encoding` fails the file with `Error::UnmappableText`, instead of writing `&#NNNN;`.
 - XP/VX message boxes, choices, event text and script names are written as raw bytes, not encoding-tagged strings, and `write_encoding` applies to them.
@@ -73,17 +153,29 @@
 - Fixed a map or entry whose only text is a line shared with another one (duplicates removed) being left untranslated on write.
 - Fixed the last message box of every XP event list being skipped, and an entry with no name not being processed.
 - The game title in `system.txt` is written back for engines that keep it in the system file. A `game_title` still wins, and is written in `write_encoding`.
+
+### Ignore file
+
 - Fixed `BaseFlags::CreateIgnore` rewriting `.rvpacker-ignore` outside a purge.
 - Fixed RM2K terms entries not matching when duplicates are removed.
 - Fixed a purge with duplicates removed and `BaseFlags::Ignore` writing a collapsed section next to the per-id ones.
 - Fixed `?` in a glob matching one byte instead of one character, and a literal `*` in the text consuming a wildcard.
 - Lines are listed in a stable order.
+
+### Scripts and plugins
+
 - `plugins.js` is written back with its layout and comments, changing only the translated strings. A `=` in a comment above the list, or a missing `var $plugins`, no longer breaks it.
 - Plugin parameters nested more than 256 levels fail with `Error::InvalidPlugins`. They used to fail at 128 levels with `Error::JsonParse`.
 - Fixed a quote in a translated script string ending the Ruby literal early. It is escaped now.
 - Fixed `plugins.js` not being found for source paths `.` and `..`, and a panic when the path has no parent.
+
+### MV/MZ
+
 - Files are written back with their original formatting, changing only the translated strings, instead of minified, and keep a byte order mark.
 - Fixed `MapNNN.json` files left over from deleted maps (`null` in `MapInfos`) being processed.
+
+### RM2K/2003
+
 - Hero names and titles set by events (`Change Hero Name`, `Change Hero Title`) are extracted and translated.
 - Message boxes that hold only symbols are no longer extracted, as on the other engines.
 - `skip_maps`, `skip_events` and the ignore flags (`BaseFlags::Ignore`, `CreateIgnore`) now work.
@@ -91,21 +183,36 @@
 - After a write, `Processor::game_title` holds the translated title from `terms.txt`, for `RPG_RT.ini`. It is no longer forgotten after the first read on the same `Base`.
 - `RPG_RT.ldb` and `RPG_RT.lmt` load errors name the file.
 - Added `core::Rm2kDatabase`, which loads `RPG_RT.ldb` once for many name lookups.
+
+### Processor and core
+
 - `Processor::process` returns data file parse errors as `Error::InFile`, naming the file. A purge no longer creates an empty output directory.
 - `Processor::process` no longer empties `skip_maps` and `skip_events`, so a second call keeps them. A failed run puts `hashes` back, so the next append doesn't skip files that never reached a translation.
 - `Base::process_map` before `begin_maps` returns `Error::MapsNotBegun` instead of panicking.
 - Fixed `set_line_break` having no effect on `denormalize` once it had been used.
 - `filter_other` no longer picks up `Statistics.json` or `Items_backup.json`. The `Game.ini` title is no longer read from a longer key such as `TitleFont=`.
 - Added a `gxhash` feature: without it the crate builds without AES-NI/Armv8 crypto and maps and sets use rapidhash.
+
+### json
+
 - `json::generate` checks `Scripts.rb`, not `Scripts.json`, before overwriting without `force`, skips stray files such as `desktop.ini`, and takes separate types for its source and output paths (as do `generate_rm2k` and `write_rm2k`).
 - `Scripts.rb` round trips exactly: CRLF line endings and empty scripts are no longer turned into LF and a lone newline. JSON made by an earlier version loses one trailing newline per script that ended with one.
 - `json::write_rm2k` warns when `RPG_RT.ldb.json` is missing, since the maps are then written as RPG Maker 2000.
+
+### save
+
 - A file without the `LcfSaveData` header fails with `Error::InvalidSave` instead of reading as an empty RM2K/2003 save.
 - `get_save_summary` honours the encoding a VX Ace string declares.
+
+### serde
+
 - CSV and XLSX import fail when a row's `translation_count` is not a number. XML import fails on an `<entry>` with no `<source>`, and keeps comment text that isn't wrapped in CDATA.
 - A carriage return at the end of the text survives an export and import.
 - The CSV export puts a `'` in front of cells a spreadsheet would read as a formula (starting with `=`, `+`, `-`, `@`, a tab or a carriage return), and the import removes it.
 - Fixed an XML export of a comment containing `]]>` being malformed.
+
+### Performance and robustness
+
 - Files are processed in parallel on rayon's pool (wrap calls in `rayon::ThreadPool::install` to limit threads).
 - Writing no longer parses maps that have no translation.
 - Fixed panics on malformed event commands and event lists in map and other data files. Such commands are skipped.

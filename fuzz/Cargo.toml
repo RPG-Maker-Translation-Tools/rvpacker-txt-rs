@@ -1,0 +1,62 @@
+[package]
+name = "rvpacker-txt-rs-lib-fuzz"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+
+[[bin]]
+name = "marshal"
+path = "fuzz_targets/marshal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "process"
+path = "fuzz_targets/process.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rm2k"
+path = "fuzz_targets/rm2k.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text"
+path = "fuzz_targets/text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "serde"
+path = "fuzz_targets/serde.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wolf"
+path = "fuzz_targets/wolf.rs"
+test = false
+doc = false
+bench = false
+
+[dependencies]
+afl = "0.19.2"
+encoding_rs = "0.8.44"
+rm2k-lib = { version = "2.0.0" }
+rvpacker-txt-rs-lib = { path = "..", features = [
+    "fuzzing",
+    "serde-csv",
+    "serde-xml",
+    "serde-xlsx",
+    "serde-yaml",
+] }
+
+[lints]
+workspace = true

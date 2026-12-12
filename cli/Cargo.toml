@@ -1,0 +1,42 @@
+[package]
+name = "rvpacker-txt-rs"
+version.workspace = true
+edition = "2024"
+rust-version = "1.89.0"
+license = "WTFPL"
+description = "Command-line tool that extracts translatable text from RPG Maker game files and writes translations back."
+repository = "https://github.com/RPG-Maker-Translation-Tools/rvpacker-txt-rs"
+
+[features]
+# gxhash needs AES-NI / Armv8 crypto; without it the maps fall back to rapidhash.
+default = ["mimalloc"]
+gxhash = ["rvpacker-lib/gxhash"]
+mimalloc = ["dep:mimalloc"]
+
+[dependencies]
+anyhow = "1.0.105"
+asset-decrypter = { package = "rpgm-asset-decrypter-lib", version = "6.1.0" }
+clap = { version = "4.6.10", features = ["wrap_help", "cargo", "derive"] }
+clap-verbosity-flag = { version = "3.0.4", default-features = false, features = [
+    "tracing",
+] }
+encoding_rs = "0.8.44"
+mimalloc = { version = "0.1.52", optional = true }
+rpgmad-lib = { version = "8.1.0" }
+rvpacker-lib = { package = "rvpacker-txt-rs-lib", version = "20.0.0", default-features = false, features = [
+    "serde-csv",
+    "serde-xml",
+    "serde-xlsx",
+    "serde-yaml",
+], path = ".." }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tracing-subscriber = "0.3.23"
+walkdir = "3.1.1"
+
+[dev-dependencies]
+rm2k = { package = "rm2k-lib", version = "2.0.0" }
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

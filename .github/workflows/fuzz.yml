@@ -1,0 +1,96 @@
+name: Fuzz
+
+on:
+  workflow_call:
+    inputs:
+      seconds:
+        type: number
+        required: true
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target
+        type: number
+        default: 10800
+  schedule:
+    - cron: "17 3 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  NIGHTLY: nightly-2026-12-05
+
+defaults:
+  run:
+    working-directory: .
+
+jobs:
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    # Builds take about 20 minutes; the rest is fuzzing, minimization and the leak check.
+    timeout-minutes: ${{ (inputs.seconds || 10800) < 3600 && 45 || 240 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [marshal, process, rm2k, text, serde, wolf]
+    env:
+      FUZZ_WORK: ${{ github.workspace }}/fuzz-work
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: .
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.NIGHTLY }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-binstall
+      - id: afl
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/bin/cargo-afl
+            ~/.local/share/afl.rs
+          key: afl-build-${{ env.NIGHTLY }}-${{ hashFiles('Cargo.lock', 'fuzz/fuzz.sh') }}
+      # The corpus is not committed; each run continues from the previous run's corpus.
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            fuzz-work/corpus
+            fuzz-work/known
+          key: afl-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: afl-corpus-${{ matrix.target }}-
+      - run: bash fuzz/fuzz.sh setup
+      - if: steps.afl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/bin/cargo-afl
+            ~/.local/share/afl.rs
+          key: afl-build-${{ env.NIGHTLY }}-${{ hashFiles('Cargo.lock', 'fuzz/fuzz.sh') }}
+      - name: Fuzz
+        run: bash fuzz/fuzz.sh ${{ matrix.target }} ${{ inputs.seconds || 10800 }}
+      # Saved even when the run fails, so that a finding does not throw away the progress.
+      - name: Save the corpus
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            fuzz-work/corpus
+            fuzz-work/known
+          key: afl-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Keep crashing inputs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-findings-${{ matrix.target }}
+          path: fuzz-work/findings
+          if-no-files-found: ignore

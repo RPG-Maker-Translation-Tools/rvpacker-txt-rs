@@ -1,0 +1,338 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1,4"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NIGHTLY: nightly-2026-12-05
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    working-directory: .
+
+jobs:
+  lint:
+    name: Formatting and clippy
+    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    env:
+      RUSTFLAGS: -C target-feature=+aes,+sse2
+    steps:
+      - &checkout-rvpacker
+        uses: actions/checkout@v7
+        with:
+          path: .
+          persist-credentials: false
+      - name: Release version matches Cargo.toml
+        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release v')
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          SUBJECT=${MESSAGE%%$'\n'*}
+          [[ "$SUBJECT" == "Release v$VERSION" ]] || { echo "Expected release subject Release v$VERSION"; exit 1; }
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo package --locked
+
+  test:
+    name: Test (${{ matrix.os }}, ${{ matrix.features }})
+    timeout-minutes: 45
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        # `--all-features` covers gxhash and every serde format; `--no-default-features` covers rapidhash, the default.
+        features: ["--all-features", "--no-default-features"]
+    steps:
+      - *checkout-rvpacker
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - run: cargo test --no-fail-fast --locked -p rvpacker-txt-rs-lib -p rvpacker-txt-rs ${{ matrix.features }}
+        env:
+          RUSTFLAGS: ${{ matrix.features == '--all-features' && '-C target-feature=+aes,+sse2' || '' }}
+
+  features:
+    name: Feature builds (${{ matrix.features }})
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # gxhash is covered by the test job; these cover rapidhash and each serde format on its own.
+        features:
+          - "--no-default-features"
+          - "--no-default-features --features serde-csv"
+          - "--no-default-features --features serde-xml"
+          - "--no-default-features --features serde-xlsx"
+          - "--no-default-features --features serde-yaml"
+    steps:
+      - *checkout-rvpacker
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - run: cargo check --locked --all-targets ${{ matrix.features }}
+
+  miri:
+    name: Miri
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Isolation: the fixture tests read game files from the source tree. Tree Borrows: Stacked Borrows rejects
+      # crossbeam-epoch, which rayon uses. Leaks: `update_config` leaks replaced configs on purpose.
+      MIRIFLAGS: -Zmiri-disable-isolation -Zmiri-tree-borrows -Zmiri-ignore-leaks
+    steps:
+      - *checkout-rvpacker
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.NIGHTLY }}
+          components: miri
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      # Without gxhash: its short-input reads are undefined under Stacked Borrows and the crate can't guard them (see
+      # src/hasher.rs). rapidhash covers the same code. The serde formats are left out too, since their parsers would take
+      # hours under Miri.
+      - run: cargo miri setup
+      # Miri is slow, so it runs the unit tests and the tests that reach the crate's `unsafe`: the config, the save codec,
+      # and the translation buffer `write` borrows from.
+      - run: cargo miri test --no-fail-fast --locked --no-default-features --lib --test config --test custom_markers --test save
+      - run: cargo miri test --no-fail-fast --locked --no-default-features --test roundtrip other_files
+
+  asan:
+    name: AddressSanitizer
+    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout-rvpacker
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.NIGHTLY }}
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      # Without a symbolizer, LSan reports frames as bare offsets, so the `update_config` suppression can't match.
+      - name: Install llvm-symbolizer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm
+          echo "ASAN_SYMBOLIZER_PATH=$(ls /usr/lib/llvm-*/bin/llvm-symbolizer | sort -V | tail -n1)" >> "$GITHUB_ENV"
+      # `-Zbuild-std` needs an explicit `--target`.
+      - name: Test under AddressSanitizer
+        env:
+          # Setting RUSTFLAGS replaces the `.cargo/config.toml` flags, so gxhash's aes/sse2 requirement is repeated here.
+          RUSTFLAGS: -Zsanitizer=address -C target-feature=+aes,+sse2
+          # `update_config` leaks replaced configs on purpose; see the suppression file.
+          LSAN_OPTIONS: suppressions=.github/lsan.supp
+        run: cargo test --no-fail-fast -Zbuild-std --locked --target x86_64-unknown-linux-gnu --all-features --tests
+
+  tsan:
+    name: ThreadSanitizer (parallel processing)
+    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout-rvpacker
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.NIGHTLY }}
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      # Processing fans out over rayon's pool, and this test runs it on several pool sizes.
+      - name: Test under ThreadSanitizer
+        env:
+          # Setting RUSTFLAGS replaces the `.cargo/config.toml` flags, so gxhash's aes/sse2 requirement is repeated here.
+          RUSTFLAGS: -Zsanitizer=thread -C target-feature=+aes,+sse2
+        run: cargo test --no-fail-fast -Zbuild-std --locked --target x86_64-unknown-linux-gnu --all-features --test processor_errors threads
+
+  msrv:
+    name: MSRV (1.89)
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    env:
+      RUSTFLAGS: -C target-feature=+aes,+sse2
+    steps:
+      - *checkout-rvpacker
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: '1.89'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - run: cargo check --locked --all-features --all-targets
+
+  # The 60-second smoke run, which also replays fuzz/seeds as regressions. The long runs are fuzz.yml's own schedule.
+  fuzz:
+    if: github.event_name != 'schedule'
+    uses: ./.github/workflows/fuzz.yml
+    with:
+      seconds: 60
+
+  cli-dist:
+    name: CLI (${{ matrix.target }})
+    timeout-minutes: 45
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_ABOUT_TAG: '0.9.3'
+      UPX_VERSION: '5.0.2'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            ext: tar.xz
+            upx: amd64_linux.tar.xz
+            upx_sha256: ddc2654063fe4dc80d95b420788494e4db078ebb01a650692d623b5a9906e61e
+            about: x86_64-unknown-linux-musl
+            about_sha256: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+            rustflags: -Clinker=clang-20 -Clinker-features=-lld -Clink-arg=-fuse-ld=lld
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            ext: 7z
+            upx: win64.zip
+            upx_sha256: 1cff6d6ee01c404d4a1ae56003056bd4cfa28d0a5cea1d0950daaf872a4facc9
+            about: x86_64-pc-windows-msvc
+            about_sha256: 9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02
+            rustflags: -Ctarget-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: '1.100.0'
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Clang (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang-20 lld-20
+      - name: Install verified packaging tools
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Keep third-party tools and their license files outside the checkout.
+          cd "$(mktemp -d)"
+          about_asset="cargo-about-$CARGO_ABOUT_TAG-${{ matrix.about }}.tar.gz"
+          gh release download "$CARGO_ABOUT_TAG" -R EmbarkStudios/cargo-about -p "$about_asset"
+          printf '%s  %s\n' '${{ matrix.about_sha256 }}' "$about_asset" | sha256sum -c -
+
+          upx_asset="upx-$UPX_VERSION-${{ matrix.upx }}"
+          gh release download "v$UPX_VERSION" -R upx/upx -p "$upx_asset"
+          printf '%s  %s\n' '${{ matrix.upx_sha256 }}' "$upx_asset" | sha256sum -c -
+
+          mkdir about
+          tar -xzf "$about_asset" -C about --strip-components=1
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z e "$upx_asset" -oabout -r upx.exe
+            cygpath -w "$PWD/about" >> "$GITHUB_PATH"
+          else
+            tar -xJf "$upx_asset" -C about --strip-components=1 "upx-$UPX_VERSION-amd64_linux/upx"
+            printf '%s\n' "$PWD/about" >> "$GITHUB_PATH"
+          fi
+      - name: Build
+        env:
+          RUSTFLAGS: >-
+            -Ctarget-cpu=x86-64-v2
+            -Ctarget-feature=+aes,+sse2
+            -Cdebuginfo=0
+            -Cprefer-dynamic=no
+            -Cllvm-args=-function-sections=true
+            -Cllvm-args=-data-sections=true
+            -Cllvm-args=-fp-contract=fast
+            -Cllvm-args=-denormal-fp-math=positive-zero
+            -Cllvm-args=-enable-no-trapping-fp-math=true
+            -Cllvm-args=-unroll-threshold=750
+            ${{ matrix.rustflags }}
+        run: cargo build --locked --profile opt --features gxhash -p rvpacker-txt-rs --target ${{ matrix.target }}
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir dist
+          cp target/${{ matrix.target }}/opt/rvpacker-txt-rs LICENSE.md dist/
+          (cd cli && cargo about generate --locked --features gxhash --target ${{ matrix.target }} about.hbs -o ../dist/THIRD-PARTY-NOTICE.md)
+          upx --best --lzma --brute --ultra-brute --compress-exports=0 dist/rvpacker-txt-rs
+          tar -cJf rvpacker-txt-rs-cli-${{ matrix.target }}.tar.xz -C dist rvpacker-txt-rs LICENSE.md THIRD-PARTY-NOTICE.md
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir dist
+          cp target/${{ matrix.target }}/opt/rvpacker-txt-rs.exe LICENSE.md dist/
+          (cd cli && cargo about generate --locked --features gxhash --target ${{ matrix.target }} about.hbs -o ../dist/THIRD-PARTY-NOTICE.md)
+          upx --best --lzma --brute --ultra-brute --compress-exports=0 dist/rvpacker-txt-rs.exe
+          cd dist
+          7z a -t7z -m0=lzma2 -mx=9 ../rvpacker-txt-rs-cli-${{ matrix.target }}.7z rvpacker-txt-rs.exe LICENSE.md THIRD-PARTY-NOTICE.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-cli-${{ matrix.target }}
+          path: rvpacker-txt-rs-cli-${{ matrix.target }}.${{ matrix.ext }}
+          if-no-files-found: error
+
+  docs:
+    name: Rustdoc (${{ matrix.features || 'default' }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["", "--all-features", "--no-default-features --features serde-csv", "--no-default-features --features serde-xml", "--no-default-features --features serde-xlsx", "--no-default-features --features serde-yaml"]
+    env:
+      RUSTDOCFLAGS: -D warnings
+      RUSTFLAGS: -C target-feature=+aes,+sse2
+    steps:
+      - *checkout-rvpacker
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - run: cargo doc --locked --no-deps --target-dir target/core-docs -p rvpacker-txt-rs-lib ${{ matrix.features }}
+      - run: cargo test --locked --doc -p rvpacker-txt-rs-lib ${{ matrix.features }}
+
+  examples:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      RUSTFLAGS: -C target-feature=+aes,+sse2
+    steps:
+      - *checkout-rvpacker
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - run: cargo build --locked --all-features --examples
+      - name: Run the RM2K example with checked-in fixtures
+        run: cargo run --locked --all-features --example core_rm2k -- tests/RM2K windows-1252

@@ -1,0 +1,21 @@
+# Markers of the translation format, which the code finds by search, so neither CmpLog nor the generated dictionary
+# sees them. The defaults from src/constants.rs, and the comments src/lib.rs derives from the comment prefix.
+"<#>"
+"\\#"
+"<!>"
+"<!>ID"
+"<!>NAME"
+"<!>EVENT ID"
+"<!>EVENT NAME"
+"<!>EVENT POS"
+"<!>ORDER"
+"<!>IN-GAME DISPLAYED NAME: "
+"<!>Ignore Entry"
+"<!>Glob"
+"<!>SCRIPT"
+"<#>\x0a"
+"\x0a<!>"
+# Game files the parsers search for keys
+"var $plugins ="
+"Title="
+"GameTitle="
