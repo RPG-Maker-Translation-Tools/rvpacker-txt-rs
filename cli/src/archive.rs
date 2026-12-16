@@ -1,7 +1,3 @@
-#![allow(
-    clippy::redundant_pub_crate,
-    reason = "Explicit crate visibility documents the intended module boundary."
-)]
 use anyhow::{Context, Result, bail};
 use clap::{
     Subcommand, ValueEnum,
@@ -101,41 +97,6 @@ fn is_contained(path: &str) -> bool {
     .is_some()
 }
 
-/// Which command's printed text the shared extraction uses. Each keeps its own wording.
-#[derive(Clone, Copy)]
-pub(crate) enum Wording {
-    /// `decrypt`.
-    Archive,
-    /// `read` and `json generate`.
-    Read,
-}
-
-impl Wording {
-    /// Warning for an entry whose name doesn't decode in `encoding`.
-    fn skipped_entry(self, encoding: &'static Encoding, name: &[u8]) -> String {
-        let name = String::from_utf8_lossy(name);
-
-        match self {
-            Self::Archive => format!(
-                "Warning: skipped an entry, its name isn't valid {}: {name}",
-                encoding.name()
-            ),
-            Self::Read => format!(
-                "warning: skipped an archive entry, its name isn't valid {}: {name}",
-                encoding.name()
-            ),
-        }
-    }
-
-    /// Context added to a failed write of `path`.
-    fn write_error(self, path: &Path) -> String {
-        match self {
-            Self::Archive => format!("Failed to write {}", path.display()),
-            Self::Read => path.display().to_string(),
-        }
-    }
-}
-
 /// `path` in lowercase, for matching without case. Unlike [`str::to_lowercase`], a `Σ` lowers the same wherever it is.
 fn fold_case(path: &str) -> String {
     let mut folded = String::with_capacity(path.len());
@@ -161,7 +122,6 @@ pub(crate) fn extract_entries<R: Read + Seek>(
     encoding: &'static Encoding,
     mut wanted: Option<&mut HashSet<String>>,
     destination: &str,
-    wording: Wording,
     input_archive: Option<&Path>,
 ) -> Result<usize> {
     let mut skipped: usize = 0;
@@ -175,7 +135,11 @@ pub(crate) fn extract_entries<R: Read + Seek>(
 
         // Never write a mangled name: it could collide with another entry and overwrite it.
         let Some(decoded) = encoding.decode_without_bom_handling_and_without_replacement(entry_path) else {
-            eprintln!("{}", wording.skipped_entry(encoding, entry_path));
+            eprintln!(
+                "warning: skipped an archive entry, its name isn't valid {}: {}",
+                encoding.name(),
+                String::from_utf8_lossy(entry_path)
+            );
             skipped += 1;
             return Ok(());
         };
@@ -224,7 +188,7 @@ pub(crate) fn extract_entries<R: Read + Seek>(
         }
         let (_, output_file_path) = next.next().unwrap();
 
-        let write_error = || wording.write_error(&output_file_path);
+        let write_error = || format!("Failed to write {}", output_file_path.display());
         // Reject any pre-existing symlink inside `output_dir` so extraction never writes outside it.
         if let Ok(rel) = output_file_path.strip_prefix(output_dir) {
             let mut probe = output_dir.to_path_buf();
@@ -363,7 +327,6 @@ fn execute_decrypt(
         encoding,
         selecting.then_some(&mut wanted_files),
         "output directory",
-        Wording::Archive,
         Some(&input_archive),
     )?;
 
@@ -476,15 +439,11 @@ fn collect_files<'a>(
             dir_name[..1].make_ascii_uppercase();
         }
 
-        let exact = input_path.join(&dir_name);
-        let subdir = if exact.is_dir() {
-            exact
-        } else if let Some(found) = crate::existing_dir_ignoring_case(input_path, &dir_name) {
-            found
-        } else {
-            println!("{} is not a directory. It won't be encrypted.", exact.display());
+        let subdir = rvpacker_lib::find_ignoring_case(input_path, &dir_name);
+        if !subdir.is_dir() {
+            println!("{} is not a directory. It won't be encrypted.", subdir.display());
             continue;
-        };
+        }
 
         // Listed twice (e.g. `-E data` and `--additional-encrypt-dirs data` on Windows), its files would go into the
         // archive twice under different cases.

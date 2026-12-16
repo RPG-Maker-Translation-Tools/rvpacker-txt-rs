@@ -1,3 +1,13 @@
+//! Exclusions from a `.rvpacker-ignore` file.
+//!
+//! [`IgnoreEntry`] holds the lines of one section, [`Glob`] one wildcard pattern.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::core::Glob;
+//!
+//! assert!(Glob::new("*soul".to_owned()).matches("Lost soul"));
+//! ```
+
 use crate::types::IndexSetGx;
 use crate::{get_glob_entry_comment, get_line_separator};
 

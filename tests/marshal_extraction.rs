@@ -1,8 +1,4 @@
-//! Marshal extraction, event scopes, VX Ace/XP text cases, and malformed inputs.
-
 mod event_scopes {
-    //! Translations scoped to a map event (`map_events` with duplicates allowed) stay with their event through every rewrite.
-
     use rvpacker_txt_rs_lib::{BaseFlags, EngineType, Mode, core::Base};
     use serde_json::{Value, json};
 
@@ -252,8 +248,8 @@ mod event_scopes {
 }
 
 mod vxace_choices {
-    //! Choice lists go through the same command walker as dialogue. A choice's `if(...)` condition is part of its text, as
-    //! a dialogue line's is, and the choice text itself must still be read.
+    // Choice lists go through the same command walker as dialogue. A choice's `if(...)` condition is part of its text, as
+    // a dialogue line's is, and the choice text itself must still be read.
 
     use marshal_rs::Arena;
     use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
@@ -322,8 +318,8 @@ mod vxace_choices {
 }
 
 mod vxace_notes {
-    //! XP, VX and VX Ace database fields that hold script markup rather than text are left alone, and battle messages are
-    //! trimmed line by line.
+    // XP, VX and VX Ace database fields that hold script markup rather than text are left alone, and battle messages are
+    // trimmed line by line.
 
     use marshal_rs::{Arena, ValueRef};
     use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
@@ -397,9 +393,9 @@ mod vxace_notes {
 }
 
 mod vxace_text {
-    //! Text in VX Ace maps that carries markup outside the translatable words: the Advanced Text System's tile and actor
-    //! prefixes and shop talk. The markup stays out of the translation file and is put back around the translation on
-    //! write. A trailing `if(...)` condition is part of the text. The fixture is written by `tests/fixtures/vxace-text/generate.rb`.
+    // Text in VX Ace maps that carries markup outside the translatable words: the Advanced Text System's tile and actor
+    // prefixes and shop talk. The markup stays out of the translation file and is put back around the translation on
+    // write. A trailing `if(...)` condition is part of the text. The fixture is written by `tests/fixtures/vxace-text/generate.rb`.
 
     use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
 
@@ -605,8 +601,8 @@ mod vxace_text {
 }
 
 mod xp_dialogue {
-    //! XP combines a Show Text command with its following text lines. The final box must also flush at the end of a list.
-    //! The default XP project's event lists each end in a box of two lines, `Multiline` and `Text`.
+    // XP combines a Show Text command with its following text lines. The final box must also flush at the end of a list.
+    // The default XP project's event lists each end in a box of two lines, `Multiline` and `Text`.
 
     use rvpacker_txt_rs_lib::{EngineType, FileFlags, Mode, Processor};
     use std::{fs, path::Path};
@@ -704,16 +700,12 @@ mod xp_dialogue {
 }
 
 mod untranslated_marshal {
-    //! Writing a partial translation into a Marshal engine's file must leave every untranslated string as it was.
+    // Writing a partial translation into a Marshal engine's file must leave every untranslated string as it was.
 
     use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base, get_line_separator, json::generate_file};
     use std::{fs::read, path::Path};
 
     #[test]
-    #[allow(
-        clippy::assert_is_empty,
-        reason = "The assertion directly expresses the expected emptiness."
-    )]
     fn untranslated_event_text_survives_a_write() {
         for name in ["CommonEvents.rvdata2", "Troops.rvdata2"] {
             let content = read(
@@ -766,8 +758,8 @@ mod untranslated_marshal {
 }
 
 mod malformed_commands {
-    //! Each malformed command is put between two valid dialogue lines on its own. The command must be skipped, and the two
-    //! lines around it must still be read and written, so one bad command can't cost its neighbours.
+    // Each malformed command is put between two valid dialogue lines on its own. The command must be skipped, and the two
+    // lines around it must still be read and written, so one bad command can't cost its neighbours.
 
     use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
     use serde_json::{Value as Json, from_slice};
@@ -852,8 +844,8 @@ mod malformed_commands {
 }
 
 mod malformed_lists {
-    //! Event command lists with commands that are missing their parameters, have no code, or carry the wrong type. Each of
-    //! those must be skipped, and the rest of the list must still read and write.
+    // Event command lists with commands that are missing their parameters, have no code, or carry the wrong type. Each of
+    // those must be skipped, and the rest of the list must still read and write.
 
     use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
     use serde_json::{Value as Json, from_slice};
@@ -926,10 +918,6 @@ mod malformed_lists {
     }
 
     #[test]
-    #[allow(
-        clippy::assert_is_empty,
-        reason = "The assertion directly expresses the expected emptiness."
-    )]
     fn marshal_map_handles_array_events_and_non_container_events() {
         let mut infos_arena = marshal_rs::arena::Arena::builder();
         let name = infos_arena.push_string("Town".to_owned());

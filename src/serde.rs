@@ -1,5 +1,25 @@
-//! This module provides functions for serializing/deserializing (exporting/importing)
-//! the translation text files into other structured formats.
+//! Exchange translation files with editors and spreadsheets.
+//!
+//! [`export_json`] and [`import_json`] are always available. For binary game data, see [`crate::json`].
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::serde::{export_json, import_json};
+//!
+//! let rows = "<!>ID<#>1\nExit<#>Salida<#>Salir";
+//! let json = export_json(rows)?;
+//! assert_eq!(import_json(&json)?, rows);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! Each other format has a Cargo feature with its own pair of functions:
+//!
+//! - `serde-csv`: `export_csv` and `import_csv`, one row per entry with a translation count and one column per variant.
+//! - `serde-xlsx`: `export_xlsx` and `import_xlsx`, the same columns on the first sheet, passed as workbook bytes.
+//! - `serde-xml`: `export_xml` and `import_xml`, an `<entries>` document.
+//! - `serde-yaml`: `export_yaml` and `import_yaml`, the same tagged comments and translations as JSON.
+//!
+//! Blank lines are lost on export. CSV export prefixes formula-like text with
+//! an apostrophe that import removes. XLSX stores cells as text.
 
 #[cfg(feature = "serde-xlsx")]
 use calamine::{Data, Reader as CalamineReader, Xlsx, open_workbook_from_rs};
@@ -259,12 +279,29 @@ pub fn import_csv(csv_content: &str) -> Result<String, Box<dyn Error>> {
     Ok(entries_to_content(&entries))
 }
 
+/// XLSX escapes a control character as `_xHHHH_`. `rust_xlsxwriter` protects a literal `_xHHHH_` from being read as one,
+/// but not a literal `_xHHHH` that the leading `_` of the next character's escape completes.
+#[cfg(feature = "serde-xlsx")]
+fn is_ambiguous_in_xlsx(text: &str) -> bool {
+    text.match_indices("_x").any(|(at, _)| {
+        text.as_bytes()
+            .get(at + 2..at + 6)
+            .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+            // The six bytes from `at` are ASCII, so `at + 6` is a character boundary.
+            && matches!(
+                text[at + 6..].chars().next(),
+                Some('\0'..='\u{8}' | '\u{b}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
+            )
+    })
+}
+
 /// XLSX schema: identical layout to CSV (see `export_csv`), written to sheet 1,
 /// row 0 = header, bold. Row order corresponds to entry order.
 ///
 /// # Errors
 ///
-/// Returns an error if the workbook can't be built or saved.
+/// Returns an error if a text holds `_x` and four hex digits followed by a carriage return or another control
+/// character, which XLSX can't store unchanged, or if the workbook can't be built or saved.
 #[cfg(feature = "serde-xlsx")]
 pub fn export_xlsx(content: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     let entries = parse_entries(content);
@@ -286,6 +323,20 @@ pub fn export_xlsx(content: &str) -> Result<Vec<u8>, Box<dyn Error>> {
 
     for (row_idx, entry) in entries.iter().enumerate() {
         let row = (row_idx + 1) as u32;
+        let ambiguous = match entry {
+            Entry::Comment { text } => is_ambiguous_in_xlsx(text),
+            Entry::Translation { source, translations } => {
+                is_ambiguous_in_xlsx(source) || translations.iter().any(|text| is_ambiguous_in_xlsx(text))
+            }
+        };
+        if ambiguous {
+            return Err(format!(
+                "row {} holds `_xHHHH` followed by a control character, which XLSX can't store unchanged",
+                row + 1
+            )
+            .into());
+        }
+
         match entry {
             Entry::Comment { text } => {
                 worksheet.write_string(row, 0, "comment")?;

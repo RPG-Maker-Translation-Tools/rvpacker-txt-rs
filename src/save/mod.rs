@@ -1,16 +1,19 @@
-//! Reading the save files of every supported engine.
+//! Preview a player's progress with [`get_save_summary`].
 //!
-//! - MV: LZString-compressed JSON (`.rpgsave`), see [`load`] and [`dump`].
-//! - MZ: zlib-compressed JSON stored as a UTF-8 binary string (`.rmmzsave`).
-//! - XP/VX/VX Ace: several `Marshal.dump` streams in one file.
-//! - RM2K/RM2K3: the LCF `.lsd`.
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, save::{dump, get_save_summary}};
 //!
-//! [`get_save_summary`] reads any of them into a normalized [`SaveSummary`], for a consumer (a GUI tooltip, say) that
-//! wants to show what a message code like `\P[1]` or `\playtime` would print without knowing how each engine stores a
-//! save. Objects of the Marshal engines are located by their class name instead of their position, since what the
-//! streams hold (and in which order) differs between the three engines.
+//! // Create a small MV save. For an existing .rpgsave, use the file bytes directly.
+//! let save = dump(r#"{"map":{"_mapId":7},"party":{"_gold":125}}"#);
+//! let summary = get_save_summary(save.as_bytes(), EngineType::MVMZ, None)?;
+//! assert_eq!(summary.map_id, 7);
+//! assert_eq!(summary.gold, 125);
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
 //!
-//! Anything an engine does not store (nicknames and TP before VX Ace, say) is left at its default.
+//! [`SaveSummary`] also covers 2000/2003, XP, VX, VX Ace and MZ.
+//! Missing fields keep their default values. [`load`] and [`dump`] convert
+//! between JSON and compressed save text for MV only.
 
 use crate::{
     core::Base,
@@ -294,9 +297,9 @@ pub fn dump(json: &str) -> String {
     compress_units(&json.encode_utf16().collect::<Vec<_>>())
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
+
 // Summary
-// ---------------------------------------------------------------------------------------------------------------------
+
 
 /// One actor, as stored in the save. `name` is empty when the save holds no name for it (RM2K stores a name only when
 /// the game changed it), so the caller falls back to the database.
@@ -712,5 +715,4 @@ fn from_marshal(
 }
 
 #[cfg(test)]
-#[path = "save_tests.rs"]
 mod tests;

@@ -1,212 +1,159 @@
-# rvpacker-txt-rs
+# rvpacker-txt-rs CLI
 
-[README на русском](./README-ru.md)
+Extract RPG Maker text, edit it in plain files or a spreadsheet, and build translated game files.
 
-A command-line tool that extracts translatable text from RPG Maker 2000/2003/XP/VX/VX Ace/MV/MZ game files into plain `.txt` files, and writes translated `.txt` files back into the game's original format. It also decrypts `.rgss` archives when it finds one.
+[Download a release](https://github.com/RPG-Maker-Translation-Tools/rvpacker-txt-rs/releases) · [Rust library](../README.md) · [GUI editor](https://github.com/RPG-Maker-Translation-Tools/rpgmtranslate-qt) · [README на русском](README-ru.md)
 
-It's built on top of [rvpacker-txt-rs-lib](../README.md). Use that crate directly if you're building your own tool.
+Release binaries require an [x86-64-v2](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels) CPU with AES-NI. You can also [build from source](#build-from-source).
 
-## Related tools
+Run `rvpacker-txt-rs --help` or `rvpacker-txt-rs <command> --help` for options. Use `-v` for more logging or `-q` for less.
 
-- [rpgmtranslate-qt](https://github.com/RPG-Maker-Translation-Tools/rpgmtranslate-qt) - a GUI for editing the translation files this tool produces.
-- [rpgm-asset-decrypter-rs](https://github.com/rpg-maker-translation-tools/rpgm-asset-decrypter-rs) and [rpgm-archive-decrypter](https://github.com/RPG-Maker-Translation-Tools/rpgm-archive-decrypter) - CLIs for decrypting/encrypting assets and `.rgss` archives on their own.
-- [rpgmdec](https://github.com/RPG-Maker-Translation-Tools/rpgmdec) - a GUI combining both decrypters.
+## Translate a game
 
-The name comes from the original `rvpacker`, whose repository no longer exists. The Ruby tool this was renamed from lives on at [rvpacker-txt](https://github.com/savannstm/rvpacker-txt).
+### 1. Find the input folder
 
-## Installation
+The CLI detects the engine. Point `-i` at:
 
-Get the binaries from the **Releases** section. They require an **[x86-64-v2](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels)** CPU with AES-NI.
+- **2000 / 2003:** the game folder, with `RPG_RT.ldb`, `RPG_RT.lmt` and `MapNNNN.lmu`.
+- **XP / VX / VX Ace:** the game folder, with `Data/` or `Game.rgssad`, `Game.rgss2a`, `Game.rgss3a`.
+- **MV / MZ:** the folder containing `data/` and `js/`, often `www/`, with `data/System.json`.
 
-## How it works
+If only an archive is present, `read` and `json generate` unpack it **in the input folder**, even with `-o`. For legacy filenames, check [encoding settings](#text-encoding) before extraction.
 
-### Directory layout
+### 2. Extract and edit
 
-Point `--input-dir` (`-i`, defaults to `./`) at the folder that holds the game's data. The engine is detected automatically.
-
-- XP/VX/VX Ace: the game folder, with a `data`/`Data` directory and the `.rgss` archive if there is one (`Game.rgssad`, `Game.rgss2a` or `Game.rgss3a`).
-- MV/MZ: the `www` folder, which holds the `data`/`Data` directory with `System.json`.
-- RPG Maker 2000/2003: `RPG_RT.ldb`, `RPG_RT.lmt` and `MapNNNN.lmu` files sit directly in the input directory. There's no `Scripts`/plugin equivalent and no `.rgss` archive.
-- Archive-only games (no `data`/`Data` directory): `read` and `json generate` extract the archive first. Names are read as UTF-8, or as `--archive-read-encoding` if given, else `--read-encoding`. Entries whose names don't decode are skipped with a warning, so older Japanese archives need `--archive-read-encoding shift-jis`.
-
-`read` writes `.txt` files into `<output-dir>/translation`, and `write` writes the game's files into `<output-dir>/output`. `--output-dir` (`-o`) defaults to the input directory.
-
-### Text encoding
-
-Reading the game's text and writing a translation back are independent, controlled by `--read-encoding` and `--write-encoding`.
-
-**`--read-encoding`.** RPG Maker 2000/2003 files and XP/VX's `Scripts.*` carry no encoding. If unset, text is read as UTF-8, and text that isn't valid UTF-8 fails the run with an error. Nothing is guessed. Pass the codepage the game was saved in, such as `shift-jis`. VX Ace tags most strings with their encoding, so this rarely matters there.
-
-To find the codepage, use `--probe-ini-title <ENCODING>` on its own to decode the `Game.ini` title (or `RPG_RT.ini`'s) with each candidate. The title is the one field in those files that can carry non-ASCII bytes, and it uses the same codepage as the rest of the game's text. Once you've found it, pass `--read-encoding` with `--use-ini-title` to write the decoded title into the system file.
-
-**`--write-encoding` is unset by default, which writes UTF-8. Leave it unset unless you need otherwise.** Writing a translation with characters the codepage can't represent fails that file's write with an error. Only set it when the target engine has no Unicode text rendering (RPG Maker 2000/2003, XP, VX), and the translation fits that codepage. The player's system then needs the same codepage, or a locale emulator. On Windows 10 1903+, enabling "Beta: Use Unicode UTF-8 for worldwide language support" under Region settings makes UTF-8 work for these engines too. VX Ace is Unicode-native and needs none of this.
-
-Both flags take a WHATWG encoding label, such as `utf-8`, `shift-jis`, `gb18030`, `euc-kr` (UHC/CP949), `big5` or `windows-1251`. Non-ASCII-compatible encodings such as UTF-16 are rejected. `--read-encoding` is recorded in `.rvpacker-metadata`, so later runs reuse it. `--write-encoding` is never recorded, so pass it on every `write`.
-
-### Translation file format
-
-Each `.txt` line is a source text, a `<#>` separator, then the translation. Line breaks in the source are written as `\#`, and translations should use `\#` the same way.
-
-```txt
-<!>ID<#>2
-<!>NAME<#>City
-<!>ORDER<#>157
-<!>IN-GAME DISPLAYED NAME: City<#>Translated City
-This is sample text<#>This is translated sample text
-This is sample\#multiline text<#>This is translated sample\#multiline text
-```
-
-`<#>`, `\#` and `<!>` (the comment prefix) can be changed per project with `--line-separator`, `--line-break` and `--comment-prefix`. The full format, including comments and duplicate handling, is in the [library's README](../README.md#translation-file-format).
-
-### `.rvpacker-metadata` and `.rvpacker-ignore`
-
-Each `read` writes `.rvpacker-metadata` into the `translation` directory. It records the duplicate mode, format settings, `--map-events`, and content hashes. Later runs load it automatically.
-
-Settings resolve in this order: a flag passed on the command line, then the recorded value, then the default (`--duplicate-mode` defaults to `allow`). A passed flag applies to this run and, for `read`, to the metadata it writes. `--map-events` can only be switched on this way. To turn it off, delete `.rvpacker-metadata` and run `read` again. Only `append` uses the recorded hashes, to skip files that haven't changed. A run that changes a text setting (separator, break, prefix, read encoding, or turning on `--map-events`) ignores them.
-
-`.rvpacker-ignore` excludes specific lines from extraction, for unused or duplicate content. Pass `--ignore` to `read` to apply it, or `--create-ignore` to `purge` to generate one from purged lines. See the [library's README](../README.md#rvpacker-ignore) for the syntax, and [`examples/.rvpacker-ignore`](../examples/.rvpacker-ignore) for an example.
-
-## Usage
-
-Run `rvpacker-txt-rs -h` for general help, or `rvpacker-txt-rs <command> -h` for a command's options.
-
-### `read`
-
-Extracts text from the game's files into `translation/*.txt`.
-
-```bash
+```sh
 rvpacker-txt-rs read -i "C:/Game"
 ```
 
-`-r, --read-mode <MODE>` (alias `--mode`) controls existing translation files:
+Open `C:/Game/translation/*.txt`. Fill in the right side of `<#>`, keeping the original text and headers intact. Here is a translated example.
 
-- `default` - leaves existing translation files alone and logs each one. Only missing files are written.
-- `append` - adds new text and keeps existing translations. Files whose content hasn't changed since the last read are skipped. Translations for text no longer in the game are kept unless `--skip-obsolete` is set.
-- `force` - rewrites existing translation files, after asking for confirmation.
-- `force-append` - `append` plus `force`, which bypasses the hash check.
+```text
+<!>ID<#>2
+<!>NAME<#>City
+<!>IN-GAME DISPLAYED NAME: City<#>Ciudad
+Welcome!<#>¡Bienvenidos!
+First floor\#Second floor<#>Primera planta\#Segunda planta
+```
 
-`read` also takes `-I, --ignore` (apply `.rvpacker-ignore`), `-m, --map-events` (record where in the map events each line comes from), and `--skip-obsolete` (alias `--so`), which drops the obsolete translations instead of keeping them.
+- Leave a translation empty to keep the original. If a row has several translations, the last nonempty one wins.
+- Use `\#` for line breaks. Leave `<!>` comments alone except for the displayed name shown above.
+- For spreadsheet editing, use [`serde`](#edit-translations-in-another-format). See the [full file format](../docs/FORMAT.md#translation-file-format) for section and duplicate rules.
 
-`read`, `write` and `purge` share these options:
+### 3. Build and test
 
-- `-s, --skip-files <FILES>` (alias `--skip`) - comma-separated file kinds to skip, matched exactly and ignoring case: `map`, `actors`, `armors`, `classes`, `commonevents`, `enemies`, `items`, `skills`, `states`, `system`, `troops`, `weapons`, `scripts`, `database` (RM2K only). `plugins` and `scripts` are interchangeable.
-- `--skip-maps <INDICES>` (alias `--sm`) - map ids to skip, e.g. `0,1,5-8`.
-- `--skip-events <SPEC>` (alias `--se`) - per-file event ids to skip, as `file:0,1,..;file:0,1,..`. File names must match exactly, e.g. `commonevents`; an unknown name is an error. Has no effect on maps.
-- `-d, --duplicate-mode <allow|remove>` (alias `--dup-mode`).
-
-### `write`
-
-Writes translated `.txt` files back into the game's original format, under `<output-dir>/output`.
-
-```bash
+```sh
 rvpacker-txt-rs write -i "C:/Game"
 ```
 
-### `purge`
+Copy the contents of `C:/Game/output/` over the corresponding files in a **test copy** of the game. The output contains rebuilt files, so keep the rest of the game.
 
-Drops translation entries that were never filled in.
+`-i` (`--input-dir`) defaults to the current directory. To keep your work elsewhere, pass the **same** `-o` (`--output-dir`) on each command. For example, `-o "C:/Work"` puts translations in `C:/Work/translation/` and rebuilt files in `C:/Work/output/`.
 
-```bash
-rvpacker-txt-rs purge -i "C:/Game"
+## Update or clean up translations
+
+After a game update, run `rvpacker-txt-rs read -r append -i "C:/Game"`. Run a plain `read` as well if the update adds a new file kind with no translation file yet.
+
+- `read` creates missing translation files and leaves existing ones alone.
+- `read -r append` merges new text into existing files and skips unchanged inputs. It keeps obsolete entries unless you pass `--skip-obsolete` (`--so`).
+- `read -r force-append` merges again even when the inputs appear unchanged.
+- `read -r force` **replaces translation files** after confirmation. Back up your work first.
+- `purge` removes untranslated entries. Add `--create-ignore` to collect them in `translation/.rvpacker-ignore`.
+- `read --ignore` excludes matching rows during extraction. Combine with `-r append` for existing files. A missing ignore file counts as empty.
+
+`-r` also accepts `--read-mode` or `--mode`. See the [ignore file syntax](../docs/FORMAT.md#rvpacker-ignore) and [example](../examples/.rvpacker-ignore).
+
+### Choose what to translate
+
+Use these options with `read`, `write` and `purge`. Repeat the same filters on each pass.
+
+- `-s`, `--skip-files`, `--skip` skips entire file kinds: `-s scripts,system`.
+- `--skip-maps`, `--sm` skips map IDs or ranges: `--sm 0,1,5-8`.
+- `--skip-events`, `--se` skips entries by file kind and ID, not map events: `--se "commonevents:1,4;items:2"`.
+- `-d`, `--duplicate-mode`, `--dup-mode` with `remove` shares one translation for repeated lines within a file. The default `allow` keeps separate contexts.
+
+File names are case-insensitive and must match exactly. For `-s`, use `map`, `actors`, `armors`, `classes`, `commonevents`, `enemies`, `items`, `skills`, `states`, `system`, `troops`, `weapons`, `scripts` (also `plugins`) or `database` (2000/2003 only).
+
+### Project settings
+
+`read` saves settings and hashes in `translation/.rvpacker-metadata`. Keep it with your translations. Explicit options take priority over saved values, followed by defaults.
+
+- Use `read -m` (`--map-events`) to record event IDs, names and positions. Append preserves existing event headers.
+- If the game uses a marker as literal text, choose another with `--line-separator`, `--line-break` or `--comment-prefix` on the first read.
+- Changing saved markers or duplicate mode requires `read -r force`. **Back up the translation directory first.**
+
+## Text encoding
+
+Start with UTF-8. If a 2000/2003 or XP/VX game fails to decode, try reading the title from `Game.ini` or `RPG_RT.ini` before extracting.
+
+```sh
+rvpacker-txt-rs read -i "C:/Game" --probe-ini-title shift-jis
+rvpacker-txt-rs read -i "C:/Game" --read-encoding shift-jis --use-ini-title
 ```
 
-### `json`
+The first command only prints the title. Try another encoding if it looks wrong. An ASCII-only title gives no clue. The second command extracts text and uses the decoded title.
 
-Converts binary data files to and from JSON, independent of the translation workflow. Covers XP/VX/VX Ace's Marshal files and RPG Maker 2000/2003's `RPG_RT.ldb`/`RPG_RT.lmt`/`MapNNNN.lmu` files. Not for MV/MZ, which already use JSON: `json generate` skips them, and `json write` fails.
+- `--read-encoding` decodes untagged source text and is saved for later translation runs. VX Ace usually declares its encoding.
+- `--write-encoding` goes on **every write** when the target game needs a legacy codepage. Otherwise output is UTF-8. Characters outside the chosen codepage fail the write.
+- `--archive-read-encoding` decodes archive filenames during automatic extraction. It defaults to the source encoding, isn't saved, and skips undecodable names with a warning.
 
-```bash
-rvpacker-txt-rs json generate -i "C:/Game"   # writes C:/Game/json/*.json (and Scripts.rb)
-rvpacker-txt-rs json write -i "C:/Game"      # reads C:/Game/json back into C:/Game/json-output
+Use labels such as `shift-jis`, `gb18030`, `euc-kr`, `big5` or `windows-1251`. UTF-16 is rejected. For 2000/2003, match the output encoding to the player's system locale or locale emulator. Windows' UTF-8 system locale also supports UTF-8 output.
+
+**2000/2003 game title** - After `read --use-ini-title`, translate the Game Title row in `terms.txt`. When the title changes, `write` saves the updated `output/RPG_RT.ini` using the output encoding.
+
+## Edit translations in another format
+
+```sh
+rvpacker-txt-rs serde export xlsx -i "C:/Game"
+rvpacker-txt-rs serde import xlsx -i "C:/Game"
 ```
 
-`json generate` skips files whose JSON already exists. `-r force` (alias `--mode force`) overwrites them.
+Edit the exported files in `serde/` between commands. **Import replaces matching files in `translation/`.** Back up edits made there first. Blank lines are lost on conversion.
 
-For RPG Maker 2000/2003, the original extension is kept before `.json` (`RPG_RT.ldb.json`, `RPG_RT.lmt.json`, `MapNNNN.lmu.json`), because `RPG_RT.ldb` and `RPG_RT.lmt` would otherwise collide.
+Use `xlsx` or `csv` for a row per entry with one column per translation, `json` or `yaml` for tagged entries, or `xml` for an XML document. See [format details](https://docs.rs/rvpacker-txt-rs-lib/latest/rvpacker_txt_rs_lib/serde/).
 
-### `serde`
+## Edit game data as JSON
 
-Exports `translation/*.txt` to a structured format for editing in external tools, and imports it back. Supports JSON, CSV, XML, XLSX and YAML.
-
-```bash
-rvpacker-txt-rs serde export json -i "C:/Game"   # writes C:/Game/translation/*.txt to C:/Game/serde/*.json
-rvpacker-txt-rs serde import json -i "C:/Game"   # reads C:/Game/serde/*.json back into C:/Game/translation/*.txt
+```sh
+rvpacker-txt-rs json generate -i "C:/Game"
+rvpacker-txt-rs json write -i "C:/Game"
 ```
 
-`export` writes one file per `.txt` into `<output-dir>/serde`. `import` overwrites the matching `.txt` for every file of the format's extension found there. JSON and YAML store each line as a tagged `comment` or `translation` entry. CSV and XLSX use one flat `type, source, translation_count, translation_1..N` row layout. XML uses `<comment>` and `<entry>` elements. See the library's [`serde` module](../src/serde.rs) for the exact schemas.
+Edit `json/` between commands. Rebuilt game data goes to `json-output/`. Generation skips existing exports unless you pass `-r force`.
 
-### `asset`
+- XP/VX/VX Ace scripts export as `Scripts.rb`. Keep the script headers.
+- 2000/2003 files keep their extensions, for example `RPG_RT.ldb.json` and `RPG_RT.lmt.json`.
+- MV/MZ data is already JSON. Generation skips it and `json write` rejects it.
 
-Decrypts and encrypts MV/MZ `.png`, `.ogg` and `.m4a` assets, without parsing the game. Same as [rpgm-asset-decrypter-rs](https://github.com/rpg-maker-translation-tools/rpgm-asset-decrypter-rs). Uses `-i` and `-o` as directories.
+## Work with assets and archives
 
-```bash
-rvpacker-txt-rs asset decrypt -i "C:/Game/www/img/pictures"   # .rpgmvp/.png_ => .png, next to the input or in -o
-rvpacker-txt-rs asset encrypt -i "C:/Out" -E mz -e <KEY>      # .png => .rpgmvp (MZ: .png_)
+### MV/MZ images and audio
+
+```sh
+rvpacker-txt-rs asset decrypt -i "C:/Game/www/img/pictures" -o "C:/Pictures"
 rvpacker-txt-rs asset extract-key -f "C:/Game/www/data/System.json"
+rvpacker-txt-rs asset encrypt -i "C:/Pictures" -E mz -e KEY
 ```
 
-`decrypt` deduces the key for each file, unless `-e` is given. `--file` processes a single file instead of the input directory. `--force` makes `decrypt` overwrite existing output; `encrypt` always overwrites. Only files directly inside `-i` are processed, not subfolders.
+Replace `KEY` with the extracted key and choose `mv` or `mz`. These commands handle PNG, OGG and M4A files directly inside one folder. Use `-f` for one file. Decryption infers the key and skips existing outputs unless you pass `--force`. **Encryption overwrites existing output.**
 
-### `archive`
+### XP/VX/VX Ace archives
 
-Extracts and creates RPG Maker XP/VX/VX Ace `.rgss` archives, without parsing the game. Same as [rpgm-archive-decrypter](https://github.com/RPG-Maker-Translation-Tools/rpgm-archive-decrypter). Uses `-i` as the archive or its directory, and `-o` as the output.
-
-```bash
-rvpacker-txt-rs archive decrypt -i "C:/Game"                         # extracts the .rgss in C:/Game into C:/Game
-rvpacker-txt-rs archive encrypt -i "C:/Game" -e vxace                # writes C:/Game/Game.rgss3a
+```sh
+rvpacker-txt-rs archive decrypt -i "C:/Game" -o "C:/Unpacked"
+rvpacker-txt-rs archive encrypt -i "C:/Unpacked" -e vxace -o "C:/Game/Game.rgss3a"
 ```
 
-`--encoding` sets the encoding of file names inside the archive, e.g. `shift_jis` for Japanese XP/VX games. Encrypt packs `data` and `graphics` by default; use `-E` and `--additional-encrypt-dirs` to change that. `encrypt` asks before overwriting an existing archive. `decrypt -d` (`--decrypt-files`) extracts only the listed entries, separated by `:`.
+- Decrypt accepts an archive or its directory. Use `-d` (`--decrypt-files`) with colon-separated entry names to extract selected files.
+- Encrypt packs `data` and `graphics` by default and asks before replacing an archive. Choose `xp`, `vx` or `vxace`. Change folders with `-E` or `--additional-encrypt-dirs`.
+- Use `--encoding shift_jis` on either command for Japanese filenames in older archives.
 
-### Global options
+## Build from source
 
-These apply to every command:
+With Rust 1.89 or newer, run the following from the repository root.
 
-- `-i, --input-dir <PATH>` - defaults to `./`.
-- `-o, --output-dir <PATH>` - defaults to the input directory.
-- `--line-separator <SEPARATOR>`, `--line-break <BREAK>`, `--comment-prefix <PREFIX>` - override the translation-file format defaults (`<#>`, `\#`, `<!>`). See [`.rvpacker-metadata` and `.rvpacker-ignore`](#rvpacker-metadata-and-rvpacker-ignore).
-- `--read-encoding <ENCODING>` and `--write-encoding <ENCODING>` - see [Text encoding](#text-encoding).
-- `--archive-read-encoding <ENCODING>` - codepage for the file names in a `.rgss` archive that `read` or `json generate` extracts. Unset, `--read-encoding` is used. Not recorded in `.rvpacker-metadata`, since the archive is extracted only once.
-- `-v`/`-q` - increase/decrease log verbosity.
-
-## Building
-
-You need Rust 1.89.
-
-```bash
-git clone https://github.com/RPG-Maker-Translation-Tools/rvpacker-txt-rs
-cd rvpacker-txt-rs
+```sh
 cargo build --release -p rvpacker-txt-rs
 ```
 
-The binary is `target/release/rvpacker-txt-rs` (`rvpacker-txt-rs.exe` on Windows).
-
-### Features
-
-| Feature | Default | Effect |
-| --- | --- | --- |
-| `gxhash` | no | Hashes maps and sets with gxhash, which needs AES-NI (or Armv8 crypto). Without it, rapidhash is used. |
-| `mimalloc` | yes | Uses the mimalloc allocator. |
-
-Enable `gxhash` or disable `mimalloc`:
-
-```bash
-cargo build --release -p rvpacker-txt-rs --features gxhash                           # gxhash, mimalloc
-cargo build --release -p rvpacker-txt-rs --no-default-features                       # rapidhash, system allocator
-```
-
-On x86-64, building with `gxhash` also needs `RUSTFLAGS="-C target-feature=+aes,+sse2"`.
-
-## Support
-
-[Me](https://github.com/savannstm), the maintainer of this project, is a poor college student from Eastern Europe.
-
-If you could, please consider supporting us through:
-
-- [Boosty](https://boosty.to/mcdeimos) (has lower fees)
-- [Ko-fi](https://ko-fi.com/savannstm)
-
-Even if you don't, we will still continue working on the project anyways.
-
-## License
-
-Licensed under [WTFPL](https://www.wtfpl.net/).
+The executable is in `target/release/`. Use `--no-default-features` for the system allocator instead of mimalloc. Optional `--features gxhash` requires AES-NI or Armv8 crypto extensions. On x86-64 set `RUSTFLAGS="-C target-feature=+aes,+sse2"`.

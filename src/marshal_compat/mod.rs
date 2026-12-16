@@ -13,6 +13,17 @@
 //! strings actually translated.
 //!
 //! Every mutation this crate performs is a scalar leaf replacement.
+//!
+//! The same calls serve XP, VX and VX Ace data:
+//!
+//! ```no_run
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let actors = std::fs::read("Data/Actors.rvdata2").unwrap();
+//! let mut base = Base::new(Mode::read(), EngineType::VXAce);
+//! let rows = base.process_other("Actors.rvdata2", &actors, None)?;
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
 
 use crate::json_doc::{JsonDoc, NodeId};
 use crate::types::EngineType;
@@ -27,7 +38,6 @@ use marshal_rs::{
 /// or a Marshal `Arena` (everything older). Cheap to build (see the module
 /// docs), and dumped back with [`RpgmData::into_bytes`].
 // One value per file, so the size gap doesn't matter.
-#[allow(clippy::large_enum_variant)]
 pub enum RpgmData {
     Json(JsonDoc),
     Marshal(Arena<'static>),
@@ -511,5 +521,4 @@ pub fn parse_rpgm_file(content: &[u8], engine_type: EngineType) -> Result<RpgmDa
 }
 
 #[cfg(test)]
-#[path = "marshal_compat_tests.rs"]
 mod tests;

@@ -311,14 +311,6 @@ fn create_with_removes_partial_file_on_write_error() {
 }
 
 #[test]
-#[allow(
-    clippy::assert_is_empty,
-    reason = "The assertion directly expresses the expected emptiness."
-)]
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
-)]
 fn m4a_decrypt_without_key_accepts_long_valid_and_rejects_short_corrupt() {
     let dir = tempdir().unwrap();
 

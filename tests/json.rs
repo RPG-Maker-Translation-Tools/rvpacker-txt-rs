@@ -1,8 +1,3 @@
-//! Round trips through the `json` module: every Marshal file in a project turned
-//! into JSON (or, for `Scripts`, into Ruby) and written back.
-//!
-//! Only the older engines have Marshal files; MV and MZ ship JSON already.
-
 use rvpacker_txt_rs_lib::{
     EngineType, Error,
     json::{generate, generate_file, write},
@@ -81,10 +76,6 @@ mod scenarios {
     use super::*;
 
     /// Every data file becomes a JSON document, and `Scripts` becomes Ruby.
-    #[allow(
-        clippy::case_sensitive_file_extension_comparisons,
-        reason = "These names use the canonical case-sensitive format extensions."
-    )]
     pub fn generate_covers_the_project(fixture: Fixture, tag: &str) {
         let workspace = workspace(tag);
         let json = workspace.join("json");
@@ -127,10 +118,6 @@ mod scenarios {
     /// 1.8 - wrote them plain, so a faithful reload of an XP or VX file does
     /// not reproduce the original bytes. Regenerating the JSON is what says
     /// whether anything was actually lost.
-    #[allow(
-        clippy::case_sensitive_file_extension_comparisons,
-        reason = "These names use the canonical case-sensitive format extensions."
-    )]
     pub fn round_trip_is_lossless(fixture: Fixture, tag: &str) {
         let workspace = workspace(tag);
         let json = workspace.join("json");
@@ -358,7 +345,7 @@ fn scripts_rb_with_crlf_strips_delimiter_cr_on_write() {
 }
 
 mod bom {
-    //! A JSON file with a byte order mark, as MZ writes them, is read, and written back with it.
+    // A JSON file with a byte order mark, as MZ writes them, is read, and written back with it.
 
     use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
 
@@ -395,8 +382,8 @@ mod bom {
 }
 
 mod dirs {
-    //! The edges of `json`'s directory walkers and per-file entry points that the engine round trips don't reach:
-    //! saves, malformed script headers, RM2K overwrite rules and RM2K projects with no database JSON.
+    // The edges of `json`'s directory walkers and per-file entry points that the engine round trips don't reach:
+    // saves, malformed script headers, RM2K overwrite rules and RM2K projects with no database JSON.
 
     use rvpacker_txt_rs_lib::{
         EngineType, Error,
@@ -664,8 +651,8 @@ mod dirs {
 }
 
 mod text {
-    //! The hand-written JSON reader and writer behind MV/MZ files: malformed input is an error, never a panic, and every
-    //! escape survives a read and a write.
+    // The hand-written JSON reader and writer behind MV/MZ files: malformed input is an error, never a panic, and every
+    // escape survives a read and a write.
 
     use rvpacker_txt_rs_lib::{BaseFlags, EngineType, Error, Mode, ProcessedData, core::Base};
 
@@ -753,5 +740,19 @@ mod text {
             written.contains(r#""description":"q\"b\\t\tc\b\f\u0001é""#),
             "{written}"
         );
+    }
+}
+
+#[test]
+fn deeply_nested_data_survives_a_json_round_trip() {
+    // 255 nested arrays, the most `marshal-rs` loads.
+    let mut stream = vec![4, 8];
+    stream.extend(b"[\x06".repeat(255));
+    stream.push(b'0');
+
+    // A save holds several streams, and is parsed by its own branch.
+    for (name, data) in [("Actors.rxdata", stream.clone()), ("Save01.rvdata2", stream.repeat(2))] {
+        let json = generate_file(&data, name, None).unwrap();
+        assert_eq!(rvpacker_txt_rs_lib::json::write_file(&json).unwrap(), data, "{name}");
     }
 }

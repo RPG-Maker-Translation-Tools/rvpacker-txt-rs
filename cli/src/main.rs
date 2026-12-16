@@ -7,15 +7,15 @@ use clap::{
 use clap_verbosity_flag::{InfoLevel, Verbosity};
 use encoding_rs::{Encoding, UTF_8};
 use rvpacker_lib::{
-    BaseFlags, HashMap, Mode, Processor, RPGMFileType, RVPACKER_IGNORE_FILE, RVPACKER_METADATA_FILE,
-    find_ignoring_case, get_comment_prefix, get_ini_title, get_ini_title_rm2k, get_line_break, get_line_separator,
-    json,
+    BaseFlags, DEFAULT_COMMENT_PREFIX, DEFAULT_LINE_BREAK, DEFAULT_LINE_SEPARATOR, HashMap, Mode, Processor,
+    RPGMFileType, RVPACKER_METADATA_FILE, find_ignoring_case, get_comment_prefix, get_ini_title, get_ini_title_rm2k,
+    get_line_break, get_line_separator, json,
     processors::write_translation_file,
     serde::{
         export_csv, export_json, export_xlsx, export_xml, export_yaml, import_csv, import_json, import_xlsx,
         import_xml, import_yaml,
     },
-    set_markers,
+    try_set_markers,
     types::{DuplicateMode, EngineType, FileFlags},
 };
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
@@ -32,7 +32,7 @@ use std::{
 mod archive;
 mod asset;
 
-use archive::{ArchiveCommand, Wording, execute as execute_archive, extract_entries};
+use archive::{ArchiveCommand, execute as execute_archive, extract_entries};
 use asset::{AssetCommand, AssetOptions, execute as execute_asset};
 
 #[cfg(feature = "mimalloc")]
@@ -238,7 +238,6 @@ struct Metadata {
 }
 
 // serde's serialize_with hands the field over as &Option<T>, so the reference has to stay.
-#[allow(clippy::ref_option)]
 fn serialize_sorted_hashes<S>(hashes: &Option<HashMap<String, u64>>, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: Serializer,
@@ -274,27 +273,6 @@ fn resolve_encoding(label: Option<&str>) -> Option<&'static Encoding> {
     Some(encoding)
 }
 
-pub(crate) fn existing_dir_ignoring_case(directory: &Path, name: &str) -> Option<PathBuf> {
-    read_dir(directory)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .find(|entry| entry.file_name().eq_ignore_ascii_case(name) && entry.path().is_dir())
-        .map(|entry| entry.path())
-}
-
-fn valid_marker(marker: &str) -> bool {
-    !marker.is_empty() && !marker.as_bytes().iter().any(|&byte| matches!(byte, b'\r' | b'\n'))
-}
-
-fn parse_marker(marker: &str) -> Result<String, String> {
-    if !valid_marker(marker) {
-        return Err("marker must be non-empty and on one line".to_owned());
-    }
-
-    Ok(marker.to_owned())
-}
-
 fn apply_format_overrides(
     line_separator: Option<&String>,
     line_break: Option<&String>,
@@ -304,30 +282,12 @@ fn apply_format_overrides(
         return Ok(());
     }
 
-    for (name, value) in [
-        ("Line separator", line_separator),
-        ("Line break marker", line_break),
-        ("Comment prefix", comment_prefix),
-    ] {
-        if let Some(value) = value
-            && !valid_marker(value)
-        {
-            bail!("{name} must be non-empty and on one line.");
-        }
-    }
-
-    let default_sep: &str = get_line_separator();
-    let default_break: &str = get_line_break();
-    if line_separator.map_or(default_sep, String::as_str) == line_break.map_or(default_break, String::as_str) {
-        bail!("The line separator and the line break marker must differ.");
-    }
-
     let leak = |value: &String| Box::leak(value.clone().into_boxed_str()) as &'static str;
-    set_markers(
+    try_set_markers(
         line_separator.map_or_else(get_line_separator, leak),
         line_break.map_or_else(get_line_break, leak),
         comment_prefix.map_or_else(get_comment_prefix, leak),
-    );
+    )?;
 
     Ok(())
 }
@@ -383,7 +343,6 @@ struct SharedArgs {
 }
 
 #[derive(Args, Debug)]
-#[allow(clippy::struct_excessive_bools)]
 struct ReadArgs {
     /// How to handle existing translation files.
     /// `default` - Leaves existing translation files alone, and writes only the missing ones.
@@ -556,15 +515,15 @@ struct Cli {
     output_dir: Option<PathBuf>,
 
     /// Separator between the source and translation columns. Defaults to `<#>`; unset uses the value in `.rvpacker-metadata`.
-    #[arg(long, global = true, value_name = "SEPARATOR", value_parser = parse_marker, display_order = 4)]
+    #[arg(long, global = true, value_name = "SEPARATOR", display_order = 4)]
     line_separator: Option<String>,
 
     /// Marker that line breaks are normalized to in translation files. Defaults to `\#`; unset uses the value in `.rvpacker-metadata`.
-    #[arg(long, global = true, value_name = "BREAK", value_parser = parse_marker, display_order = 5)]
+    #[arg(long, global = true, value_name = "BREAK", display_order = 5)]
     line_break: Option<String>,
 
     /// Prefix marking a translation line as a comment (`ID`, `NAME`, ignore entries, ...). Defaults to `<!>`; unset uses the value in `.rvpacker-metadata`.
-    #[arg(long, global = true, value_name = "PREFIX", value_parser = parse_marker, display_order = 6)]
+    #[arg(long, global = true, value_name = "PREFIX", display_order = 6)]
     comment_prefix: Option<String>,
 
     /// Codepage to decode the game's own text with. Needed for RPG Maker 2000/2003 and XP/VX `Scripts.*`, which store
@@ -623,7 +582,6 @@ struct Session<'a> {
 
     source_path: PathBuf,
     translation_path: PathBuf,
-    ignore_file_path: PathBuf,
 
     archive_path: Option<PathBuf>,
     output_dir: PathBuf,
@@ -655,7 +613,6 @@ impl<'a> Session<'a> {
 
         let translation_path = output_dir.join("translation");
         let metadata_file_path = translation_path.join(RVPACKER_METADATA_FILE);
-        let ignore_file_path = translation_path.join(RVPACKER_IGNORE_FILE);
 
         // 2000/2003 keep their files at the project root with no `data`/`Data` directory, so check `RPG_RT.ldb` first.
         let rm2k_database_path = find_ignoring_case(&input_dir, "RPG_RT.ldb");
@@ -664,7 +621,7 @@ impl<'a> Session<'a> {
             (EngineType::RM2K, input_dir.clone(), rm2k_database_path, None)
         } else {
             // Archive-only games get their data directory when `read` extracts the archive.
-            let source_path = existing_dir_ignoring_case(&input_dir, "Data").unwrap_or_else(|| input_dir.join("Data"));
+            let source_path = find_ignoring_case(&input_dir, "Data");
 
             let archive = |name| {
                 let path = find_ignoring_case(&input_dir, name);
@@ -730,7 +687,6 @@ impl<'a> Session<'a> {
             metadata_file_path,
             source_path,
             translation_path,
-            ignore_file_path,
             archive_path,
             output_dir,
             line_separator,
@@ -872,16 +828,44 @@ impl<'a> Session<'a> {
         &self,
         duplicate_mode: Option<DuplicateMode>,
         map_events: bool,
-        ignore_broken: bool,
+        read_mode: Option<Mode>,
     ) -> Result<Metadata> {
         let recorded = match parse_metadata(&self.metadata_file_path) {
             Ok(recorded) => recorded,
-            Err(error) if ignore_broken => {
+            Err(error) if read_mode.is_some_and(Mode::is_default) => {
                 eprintln!("warning: ignoring the unreadable `.rvpacker-metadata`: {error:#}");
                 None
             }
             Err(error) => return Err(error),
         };
+        if read_mode.is_some_and(|mode| mode.is_append() || mode.is_default_default())
+            && let Some(saved) = &recorded
+        {
+            for (name, requested, current) in [
+                (
+                    "line separator",
+                    &self.line_separator,
+                    saved.line_separator.as_deref().unwrap_or(DEFAULT_LINE_SEPARATOR),
+                ),
+                (
+                    "line break",
+                    &self.line_break,
+                    saved.line_break.as_deref().unwrap_or(DEFAULT_LINE_BREAK),
+                ),
+                (
+                    "comment prefix",
+                    &self.comment_prefix,
+                    saved.comment_prefix.as_deref().unwrap_or(DEFAULT_COMMENT_PREFIX),
+                ),
+            ] {
+                if requested.as_deref().is_some_and(|value| value != current) {
+                    bail!("Translation files use `{current}` as the {name}. Pass `-r force` to rebuild them.");
+                }
+            }
+            if duplicate_mode.is_some_and(|mode| mode != saved.duplicate_mode) {
+                bail!("Translation files use a different duplicate mode. Pass `-r force` to rebuild them.");
+            }
+        }
         let metadata = self.merge_metadata(duplicate_mode, map_events, recorded);
         apply_format_overrides(
             metadata.line_separator.as_ref(),
@@ -913,7 +897,6 @@ impl<'a> Session<'a> {
             encoding,
             None,
             "input directory",
-            Wording::Read,
             canonical_archive.as_deref(),
         )?;
 
@@ -925,7 +908,7 @@ impl<'a> Session<'a> {
         }
 
         // The archive itself decides the `data`/`Data` casing on case-sensitive filesystems.
-        if let Some(extracted_data) = existing_dir_ignoring_case(&self.input_dir, "Data") {
+        if let Some(extracted_data) = Some(find_ignoring_case(&self.input_dir, "Data")).filter(|p| p.is_dir()) {
             self.source_path = extracted_data;
             if let Some(name) = self.system_file_path.file_name().and_then(|name| name.to_str()) {
                 self.system_file_path = find_ignoring_case(&self.source_path, name);
@@ -958,7 +941,7 @@ impl<'a> Session<'a> {
         // Resolved before anything is prompted or written, so a typo fails the run without side effects.
         let skip_events = self.skip_event_kinds(skip_events)?;
 
-        let Mode::Read { append, force } = read_mode else {
+        let Mode::Read { force, .. } = read_mode else {
             unreachable!("the read-mode parser only accepts `Read` variants")
         };
 
@@ -978,11 +961,6 @@ impl<'a> Session<'a> {
             *self.start_time += start.elapsed();
         }
 
-        if append && ignore && !self.ignore_file_path.exists() {
-            bail!("`.rvpacker-ignore` file does not exist. Aborting execution.");
-        }
-
-        // Without `append`, metadata only supplies settings, so a broken file must not block a re-read that replaces it.
         let Metadata {
             duplicate_mode,
             line_separator,
@@ -991,7 +969,7 @@ impl<'a> Session<'a> {
             read_encoding,
             map_events,
             hashes,
-        } = self.load_metadata(duplicate_mode, cli_map_events, !append)?;
+        } = self.load_metadata(duplicate_mode, cli_map_events, Some(read_mode))?;
 
         let resolved_read_encoding = resolve_encoding(read_encoding.as_deref());
 
@@ -1052,7 +1030,7 @@ impl<'a> Session<'a> {
             duplicate_mode,
             read_encoding,
             ..
-        } = self.load_metadata(duplicate_mode, false, false)?;
+        } = self.load_metadata(duplicate_mode, false, None)?;
 
         let mut processor = Processor {
             mode: Mode::Write,
@@ -1066,14 +1044,53 @@ impl<'a> Session<'a> {
             ..Default::default()
         };
 
+        // RM2K looks up the translation in terms.txt by the source INI title.
+        let source_title = self.ini_game_title(
+            self.engine_type == EngineType::RM2K
+                && file_flags.contains(FileFlags::Database)
+                && self.rpg_rt_ini_path.exists(),
+            processor.read_encoding.or(Some(UTF_8)),
+        );
+        processor.game_title.clone_from(&source_title);
+
+        let output = self.output_dir.join("output");
         processor.process(
             self.engine_type,
             &self.source_path,
             &self.translation_path,
-            Some(&self.output_dir.join("output")),
+            Some(&output),
         )?;
 
+        if !processor.game_title.is_empty() && processor.game_title != source_title {
+            self.write_rm2k_title(&output, &processor.game_title)?;
+        }
+
         Ok(())
+    }
+
+    fn write_rm2k_title(&self, output: &Path, title: &str) -> Result<()> {
+        if title.contains(['\r', '\n', '\0']) {
+            bail!("RPG_RT.ini requires a single-line GameTitle without NUL bytes.");
+        }
+        let encoding = self.write_encoding.unwrap_or(UTF_8);
+        let (encoded, _, unmappable) = encoding.encode(title);
+        if unmappable {
+            bail!("Cannot encode RPG_RT.ini GameTitle as {}.", encoding.name());
+        }
+
+        let mut ini = read(&self.rpg_rt_ini_path).with_context(|| self.rpg_rt_ini_path.display().to_string())?;
+        let mut offset = 0;
+        for line in ini.split(|&byte| matches!(byte, b'\r' | b'\n')) {
+            if let Some(eq) = line.iter().position(|&byte| byte == b'=')
+                && line[..eq].trim_ascii().eq_ignore_ascii_case(b"GameTitle")
+            {
+                ini.splice(offset + eq + 1..offset + line.len(), encoded.iter().copied());
+                write_translation_file(&output.join("RPG_RT.ini"), ini)?;
+                return Ok(());
+            }
+            offset += line.len() + 1;
+        }
+        bail!("Missing GameTitle in {}.", self.rpg_rt_ini_path.display())
     }
 
     pub fn execute_purge(&self, args: PurgeArgs) -> Result<(), anyhow::Error> {
@@ -1098,7 +1115,7 @@ impl<'a> Session<'a> {
             read_encoding,
             map_events,
             ..
-        } = self.load_metadata(duplicate_mode, args.map_events, false)?;
+        } = self.load_metadata(duplicate_mode, args.map_events, None)?;
 
         let mut flags = BaseFlags::empty();
         flags.set(BaseFlags::CreateIgnore, create_ignore);
@@ -1124,7 +1141,7 @@ impl<'a> Session<'a> {
     pub fn execute_json(&mut self, subcommand: &JsonSubcommand) -> Result<(), anyhow::Error> {
         use json::{generate, generate_rm2k, write, write_rm2k};
 
-        let Metadata { read_encoding, .. } = self.load_metadata(None, false, false)?;
+        let Metadata { read_encoding, .. } = self.load_metadata(None, false, None)?;
 
         let json_path = self.output_dir.join("json");
         let json_output_path = self.output_dir.join("json-output");
@@ -1169,7 +1186,7 @@ impl<'a> Session<'a> {
             bail!("`{}` directory does not exist.", self.translation_path.display());
         }
 
-        let _ = self.load_metadata(None, false, false)?;
+        let _ = self.load_metadata(None, false, None)?;
 
         let serde_path = self.serde_dir();
 

@@ -1,13 +1,3 @@
-//! End-to-end lifecycle test for RM2K support, against `tests/RM2K` - a real
-//! RPG Maker 2000 project's `RPG_RT.ldb`, `RPG_RT.lmt` and `Map*.lmu` files
-//! (the game/graphics/audio assets `process_rm2k` never touches are left out),
-//! the same shape [`tests/lifecycle.rs`] uses for the other engines.
-
-#![allow(clippy::default_trait_access, reason = "The callee determines the options type.")]
-#![allow(
-    clippy::option_if_let_else,
-    reason = "Explicit branches keep the operation readable."
-)]
 use rm2k::{
     engine::Engine,
     field::DbStr,
@@ -836,10 +826,6 @@ fn process_rm2k_map_without_begin_rm2k_maps_fails() {
 }
 
 #[test]
-#[allow(
-    clippy::manual_let_else,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 fn undecodable_tree_map_name_names_rpg_rt_lmt() {
     let raw_tree = read(source_dir().join("RPG_RT.lmt")).unwrap();
     let mut tree = rm2k::file::load_tree_map(&raw_tree).unwrap();
@@ -952,8 +938,8 @@ fn rm2k_whitespace_only_choice_option_is_skipped_on_read() {
 }
 
 mod hero_names {
-    //! `Change Hero Name` and `Change Hero Title` each carry one string the player sees, so they are read and written back
-    //! like a choice option.
+    // `Change Hero Name` and `Change Hero Title` each carry one string the player sees, so they are read and written back
+    // like a choice option.
 
     use rm2k::{
         engine::Engine,
@@ -1060,9 +1046,9 @@ Opening<#>One\#\#Three",
 }
 
 mod map_shared {
-    //! An RM2K/2003 map whose only text is shared with an earlier map (with duplicates removed) must still be written with its
-    //! translations, as the MV/MZ and other-file cases are. Map 3 here is written from map 2's bytes, so every line of it is
-    //! shared with map 2's section.
+    // An RM2K/2003 map whose only text is shared with an earlier map (with duplicates removed) must still be written with its
+    // translations, as the MV/MZ and other-file cases are. Map 3 here is written from map 2's bytes, so every line of it is
+    // shared with map 2's section.
 
     use encoding_rs::WINDOWS_1252;
     use rm2k::{engine::Engine, file::load_database, file::load_tree_map};
@@ -1147,7 +1133,7 @@ mod map_shared {
 }
 
 mod options {
-    //! `Processor`'s per-entry options reach RPG Maker 2000/2003 too.
+    // `Processor`'s per-entry options reach RPG Maker 2000/2003 too.
 
     use rvpacker_txt_rs_lib::{EngineType, FileFlags, Mode, Processor, RPGMFileType};
     use std::{
@@ -1218,8 +1204,8 @@ mod options {
 }
 
 mod shared {
-    //! With duplicates removed, an RM2K entity whose name is shared with an earlier entity has no section of its own, and
-    //! must still be translated through that section, as the other file kinds are.
+    // With duplicates removed, an RM2K entity whose name is shared with an earlier entity has no section of its own, and
+    // must still be translated through that section, as the other file kinds are.
 
     use rm2k::{field::DbStr, file::load_database, rpg::Database};
     use rvpacker_txt_rs_lib::{DuplicateMode, EngineType, Mode, core::Base};

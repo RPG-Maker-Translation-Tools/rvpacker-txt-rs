@@ -1,3 +1,22 @@
+//! 2000/2003 maps, which share one `maps.txt`.
+//!
+//! Read the map tree once, then call `begin_rm2k_maps`, `process_rm2k_map` per map and `finish_rm2k_maps` on
+//! [`Base`](crate::core::Base).
+//!
+//! ```no_run
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let tree = std::fs::read("Game/RPG_RT.lmt").unwrap();
+//! let map = std::fs::read("Game/Map0001.lmu").unwrap();
+//! let tree = rm2k::file::load_tree_map(&tree).unwrap().value;
+//!
+//! let mut base = Base::new(Mode::read(), EngineType::RM2K);
+//! base.begin_rm2k_maps(None)?;
+//! base.process_rm2k_map("Map0001.lmu", &map, &tree)?;
+//! let rows = base.finish_rm2k_maps();
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::{super::CustomReplace, super::translation::event_header_lines, Base, load_lcf};
 use crate::{
     CommentPos, ProcessedData,

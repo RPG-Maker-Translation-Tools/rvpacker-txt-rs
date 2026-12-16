@@ -1,10 +1,22 @@
-//! Resolving one scalar value out of a raw RPG Maker data file by a
-//! key/index path - for a consumer (a GUI tooltip, say) that wants to show
-//! one field's current value without processing the whole file.
+//! Look up names and other values for a preview or editor.
 //!
-//! `RpgmData`/`Value` themselves stay `pub(crate)` - this is the one
-//! narrow capability built on top of them that's actually meant for callers
-//! outside this crate.
+//! [`get_entity_values`] reads several fields from one object in XP through MZ.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::EngineType;
+//! use rvpacker_txt_rs_lib::core::entity::{get_entity_values, PathSegment::{Index, Key}};
+//!
+//! let actors = br#"[null, {"name":"Ada","nickname":"Ace"}]"#;
+//! let keys = [Key("name"), Key("nickname")];
+//! let fields = get_entity_values(actors, EngineType::MVMZ, None, &[Index(1)], &keys)?;
+//! assert_eq!(fields, ["Ada", "Ace"]);
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+//!
+//! For RPG Maker 2000/2003, pass `RPG_RT.ldb` to [`get_rm2k_entity_name`] or
+//! [`get_rm2k_system_graphic_name`] for a single lookup. For repeated lookups,
+//! call [`Rm2kDatabase::load`] once and reuse [`Rm2kDatabase::entity_name`]
+//! and [`Rm2kDatabase::system_graphic_name`].
 
 use super::base::{TextSource, text_source};
 use crate::{

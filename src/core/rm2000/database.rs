@@ -1,3 +1,17 @@
+//! The lists and terms of the 2000/2003 database `RPG_RT.ldb`.
+//!
+//! [`Base`](crate::core::Base) has a `process_rm2k_*` method per list, and `process_rm2k_terms`.
+//!
+//! ```
+//! use rm2k::{Engine, LcfStruct, rpg::Terms};
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let mut terms = Terms::defaults(Engine::R2K);
+//! let mut base = Base::new(Mode::read(), EngineType::RM2K);
+//! base.process_rm2k_terms(&mut terms, None)?;
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::{super::RM2K_GAME_TITLE_ID, Base, Cow};
 use crate::{
     CommentPos, ProcessedData,

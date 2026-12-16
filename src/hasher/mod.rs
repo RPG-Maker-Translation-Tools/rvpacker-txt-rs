@@ -4,6 +4,16 @@
 //! shorter than 16 bytes, so for an input near the end of its allocation the read runs past the end of the input. The
 //! guard copies such a write into a 16-byte buffer first, so the read stays inside it. gxhash masks the bytes past the
 //! input, so the hash values don't change.
+//!
+//! [`content_hash`](crate::content_hash) fingerprints file contents, the same on every CPU and feature set.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{DuplicateMode, content_hash};
+//!
+//! let hash = content_hash(DuplicateMode::Allow, b"data");
+//! assert_eq!(hash, content_hash(DuplicateMode::Allow, b"data"));
+//! assert_ne!(hash, content_hash(DuplicateMode::Remove, b"data"));
+//! ```
 
 #[cfg(feature = "gxhash")]
 use gxhash::{GxBuildHasher, GxHasher};
@@ -111,7 +121,6 @@ pub trait HashMapExt {
 
 #[cfg(any(feature = "gxhash", fuzzing))]
 // Only the default-hasher map has these constructors, so the impl stays on it.
-#[allow(clippy::implicit_hasher)]
 impl<K, V> HashMapExt for HashMap<K, V> {
     fn new() -> Self {
         Self::default()
@@ -133,7 +142,6 @@ pub trait HashSetExt {
 
 #[cfg(any(feature = "gxhash", fuzzing))]
 // Only the default-hasher set has these constructors, so the impl stays on it.
-#[allow(clippy::implicit_hasher)]
 impl<K> HashSetExt for HashSet<K> {
     fn new() -> Self {
         Self::default()
@@ -150,5 +158,4 @@ pub use rapidhash::{
 };
 
 #[cfg(all(test, feature = "gxhash"))]
-#[path = "hasher_tests.rs"]
 mod tests;

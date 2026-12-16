@@ -1,10 +1,3 @@
-//! End-to-end lifecycles over the bundled default projects, one per engine.
-//!
-//! `tests/RM*` are stock RPG Maker projects, so between them they cover every
-//! kind of extractable data the library knows about. Each test drives
-//! [`Processor`] the way a CLI would - through the filesystem - into a scratch
-//! directory under `target/lifecycle`, and never writes inside the fixtures.
-
 use rvpacker_txt_rs_lib::{
     BaseFlags, DuplicateMode, EngineType, FileFlags, Mode, Processor, RPGMFileType, get_ini_title,
 };

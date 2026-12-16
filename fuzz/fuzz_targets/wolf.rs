@@ -1,4 +1,5 @@
 //! Wolf RPG Editor files through the translation layer: read, then write and purge from the read's own output.
+
 use encoding_rs::SHIFT_JIS;
 use rvpacker_txt_rs_lib::{DuplicateMode, EngineType, Mode, ProcessedData, RPGMFileType, core::Base};
 

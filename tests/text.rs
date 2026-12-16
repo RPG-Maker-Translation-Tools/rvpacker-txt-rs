@@ -1,10 +1,3 @@
-//! The `.txt` format's building blocks: line breaks, line splitting, the symbol
-//! predicate, and the glob matcher used by `.rvpacker-ignore`.
-
-#![allow(
-    clippy::iter_on_single_items,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 use rvpacker_txt_rs_lib::core::{
     Glob, IgnoreEntry,
     text::{CustomReplace, TranslationLine, latinize_string, split_translation_line, string_is_only_symbols},
@@ -307,8 +300,8 @@ mod ignore_entries {
 }
 
 mod dialogue_lines {
-    //! A message box with several lines is one translation entry, joined by the `\#` marker. A translation can have more or
-    //! fewer lines than its source, and each case has its own rule for where the lines go on write.
+    // A message box with several lines is one translation entry, joined by the `\#` marker. A translation can have more or
+    // fewer lines than its source, and each case has its own rule for where the lines go on write.
 
     use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
     use serde_json::{Value as Json, from_slice};
@@ -413,8 +406,8 @@ mod dialogue_lines {
 }
 
 mod translation_sections {
-    //! How an append treats the sections of a translation file: ids the game no longer has text for, user comments, and
-    //! repeated or stray sections.
+    // How an append treats the sections of a translation file: ids the game no longer has text for, user comments, and
+    // repeated or stray sections.
 
     use rvpacker_txt_rs_lib::{
         BaseFlags, DuplicateMode, EngineType, Error, Mode, ProcessedData, RPGMFileType, core::Base, types::Scripts,
@@ -950,8 +943,8 @@ Hello<#>Salut"
 }
 
 mod append_stable {
-    //! Appending to a translation file the same game produced changes nothing: no section appears for an id the game has
-    //! no text for, such as the System sections an engine does not have.
+    // Appending to a translation file the same game produced changes nothing: no section appears for an id the game has
+    // no text for, such as the System sections an engine does not have.
 
     use rvpacker_txt_rs_lib::{EngineType, FileFlags, Mode, Processor};
     use std::{fs, path::Path};

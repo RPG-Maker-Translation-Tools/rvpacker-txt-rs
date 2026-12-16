@@ -1,7 +1,5 @@
-#![allow(clippy::cast_possible_truncation)]
-#![allow(clippy::cast_sign_loss)]
-#![allow(clippy::option_if_let_else)]
 #![doc = include_str!("../README.md")]
+#![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
 use std::{
     ptr,
@@ -160,23 +158,35 @@ pub fn set_comment_prefix(prefix: &'static str) {
 ///
 /// Panics if any marker is empty or contains a carriage return or line feed, or if `line_separator == line_break`.
 pub fn set_markers(line_separator: &'static str, line_break: &'static str, comment_prefix: &'static str) {
-    assert!(
-        is_valid_marker(line_separator),
-        "the line separator must be non-empty and on one line"
-    );
-    assert!(
-        is_valid_marker(line_break),
-        "the line break marker must be non-empty and on one line"
-    );
-    assert!(
-        is_valid_marker(comment_prefix),
-        "the comment prefix must be non-empty and on one line"
-    );
-    assert!(
-        line_separator != line_break,
-        "the line separator and the line break marker must differ"
-    );
+    try_set_markers(line_separator, line_break, comment_prefix).unwrap();
+}
+
+/// Sets all three translation-file markers atomically, leaving them unchanged on error.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidMarker`] for empty or multiline markers or identical separator and line break.
+pub fn try_set_markers(
+    line_separator: &'static str,
+    line_break: &'static str,
+    comment_prefix: &'static str,
+) -> Result<(), Error> {
+    for (marker, message) in [
+        (line_separator, "the line separator must be non-empty and on one line"),
+        (line_break, "the line break marker must be non-empty and on one line"),
+        (comment_prefix, "the comment prefix must be non-empty and on one line"),
+    ] {
+        if !is_valid_marker(marker) {
+            return Err(Error::InvalidMarker(message));
+        }
+    }
+    if line_separator == line_break {
+        return Err(Error::InvalidMarker(
+            "the line separator and the line break marker must differ",
+        ));
+    }
     update_config(|config| *config = Config::new(line_separator, line_break, comment_prefix));
+    Ok(())
 }
 
 /// The current line separator. `<#>` unless [`set_line_separator`] was called.
@@ -239,18 +249,14 @@ pub(crate) fn get_script_comment() -> &'static str {
 
 mod hasher;
 
-/// Default separators, prefixes and file names.
 pub mod constants;
 pub mod core;
-/// Conversion between RPG Maker data files and JSON.
 pub mod json;
 pub(crate) mod json_doc;
 pub(crate) mod marshal_compat;
-/// The high-level [`Processor`], which reads and writes whole game directories.
 pub mod processors;
 pub mod save;
 pub mod serde;
-/// Option types, data types and the [`Error`] type.
 pub mod types;
 
 pub use constants::{

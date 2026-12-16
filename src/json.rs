@@ -1,3 +1,23 @@
+//! Edit binary RPG Maker data as JSON. For translation rows, see [`crate::serde`].
+//!
+//! ```no_run
+//! use rvpacker_txt_rs_lib::{EngineType, json};
+//!
+//! json::generate("Game/Data", "Game/json", false, None)?; // Keep existing exports.
+//! // After editing the JSON files and Scripts.rb, rebuild for the original engine.
+//! json::write("Game/json", "Game/rebuilt", EngineType::VXAce, None)?;
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+//!
+//! [`generate`] exports an XP, VX or VX Ace directory and [`write()`] rebuilds it after editing.
+//! [`generate_rm2k`] and [`write_rm2k`] do the same for 2000 and 2003.
+//!
+//! Keep Ruby script headers in `Scripts.rb`. For 2000/2003, keep `RPG_RT.ldb.json`
+//! with the maps so the writer can identify the engine. MV and MZ already use JSON.
+//!
+//! For individual Marshal data files see [`generate_file`] and [`write_file`].
+//! [`generate_rm2k_save_file`] exports a 2000/2003 save for inspection.
+
 use crate::{
     core::{Base, find_ignoring_case, is_file, rm2k_map_id},
     get_line_separator, get_script_comment,
@@ -11,6 +31,7 @@ use rm2k::{
     file as rm2k_file,
     rpg::{Database, Map as Rm2kMap, TreeMap},
 };
+use serde::de::DeserializeOwned;
 use serde_json::{from_str, to_string_pretty};
 use std::{
     fmt::Write,
@@ -104,6 +125,16 @@ pub fn generate_file(
     }
 }
 
+/// `from_str` without `serde_json`'s 128-level limit, which data nested 64 deep already exceeds. `marshal-rs` bounds
+/// the recursion itself, at `ser::MAX_NESTING` values.
+fn parse_arena_json<T: DeserializeOwned>(json: &str) -> serde_json::Result<T> {
+    let mut deserializer = serde_json::Deserializer::from_str(json);
+    deserializer.disable_recursion_limit();
+    let value = T::deserialize(&mut deserializer)?;
+    deserializer.end()?;
+    Ok(value)
+}
+
 /// Converts JSON representation of RPG Maker data file (`rxdata`/`rvdata`/`rvdata2`) created with [`generate_file`] back to initial form.
 ///
 /// # Parameters
@@ -124,11 +155,11 @@ pub fn write_file(file_content: &str) -> Result<Vec<u8>, Error> {
 
     // A save is a series of `Marshal.dump` streams, which `generate_file` writes as an array of arenas.
     if file_content.trim_start().starts_with('[') {
-        let arenas = from_str::<Vec<Arena<'static>>>(file_content)?;
+        let arenas = parse_arena_json::<Vec<Arena<'static>>>(file_content)?;
         return Ok(arenas.iter().flat_map(marshal_rs::dump).collect());
     }
 
-    let arena = from_str::<Arena<'static>>(file_content)?;
+    let arena = parse_arena_json::<Arena<'static>>(file_content)?;
     Ok(marshal_rs::dump(&arena))
 }
 

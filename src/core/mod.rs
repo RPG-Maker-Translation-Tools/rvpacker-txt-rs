@@ -1,17 +1,22 @@
-//! Building blocks for reading, writing and purging RPG Maker files.
+//! Process individual game files in memory with [`Base`]. For a directory on disk, see [`crate::Processor`].
 //!
-//! [`Base`] holds the state shared by every file kind - mode, flags, the parsed
-//! translation, the accumulated output - and exposes one method per file kind:
-//! [`Base::process_map`], [`Base::process_other`], [`Base::process_system`],
-//! [`Base::process_scripts`] and [`Base::process_plugins`].
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
 //!
-//! Maps are the one kind processed as a run rather than one shot, because they
-//! share a single translation file: [`Base::begin_maps`], then
-//! [`Base::process_map`] per file, then [`Base::finish_maps`].
+//! let actors = br#"[null, {"id":1,"name":"Ada"}]"#;
+//! let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+//! let rows = base.process_other("Actors.json", actors, None)?.expect("one actor");
+//! let text = std::str::from_utf8(rows.as_ref())?;
+//! assert!(text.lines().any(|line| line == "Ada<#>"));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 //!
-//! For the usual case of processing a whole game directory, use
-//! [`Processor`](crate::Processor) instead; it drives all of these and handles
-//! the file system.
+//! Give [`Base::process_other`] actors, items, common events and the other database files,
+//! [`Base::process_system`] the system settings and vocabulary, and [`Base::process_scripts`] or
+//! [`Base::process_plugins`] the Ruby scripts or MV/MZ plugins. Maps share one `maps.txt`: call
+//! [`Base::begin_maps`], then [`Base::process_map`] per map, then [`Base::finish_maps`] on read or purge.
+//!
+//! See [`entity`] for individual fields, [`text`] for translation rows and [`parse_ignore`] for exclusions.
 
 mod base;
 pub mod entity;

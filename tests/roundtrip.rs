@@ -1,10 +1,3 @@
-//! Read a synthetic MV/MZ file into a translation, fill the translation in, and
-//! write it back - the `initialize_translation` -> `flush_translation` ->
-//! `finish_translation` lifecycle that every file kind runs through.
-//!
-//! MV/MZ is used because its files are plain JSON, so a fixture is a string
-//! literal rather than a Marshal blob. The lifecycle itself is engine-agnostic.
-
 use rvpacker_txt_rs_lib::{EngineType, Error, Mode, core::Base};
 use serde_json::{Value as Json, from_slice};
 
@@ -446,16 +439,16 @@ mod system_file {
 }
 
 mod encoding {
-    //! VX Ace's Ruby 1.9+ Marshal format tags a `Str` with the `E`/`encoding`
-    //! ivar it actually declared - `Base::extract_string` is supposed to trust
-    //! that ivar on read. On write, translated text is always encoded per
-    //! `Base::set_write_encoding` (UTF-8 by default) rather than back into
-    //! whatever the source declared - preserving the source encoding would
-    //! silently corrupt any translation into a script that encoding can't
-    //! represent (Windows-1251 can't hold Japanese, `Shift_JIS` can't hold
-    //! Cyrillic, etc.). These build a fixture by hand (via
-    //! `marshal_rs::arena::Arena`, since no bundled fixture project uses a
-    //! non-UTF-8 declared encoding) and check both directions.
+    // VX Ace's Ruby 1.9+ Marshal format tags a `Str` with the `E`/`encoding`
+    // ivar it actually declared - `Base::extract_string` is supposed to trust
+    // that ivar on read. On write, translated text is always encoded per
+    // `Base::set_write_encoding` (UTF-8 by default) rather than back into
+    // whatever the source declared - preserving the source encoding would
+    // silently corrupt any translation into a script that encoding can't
+    // represent (Windows-1251 can't hold Japanese, `Shift_JIS` can't hold
+    // Cyrillic, etc.). These build a fixture by hand (via
+    // `marshal_rs::arena::Arena`, since no bundled fixture project uses a
+    // non-UTF-8 declared encoding) and check both directions.
 
     use marshal_rs::arena::Arena;
     use rvpacker_txt_rs_lib::{EngineType, Error, Mode, core::Base};
@@ -806,8 +799,8 @@ mod encoding {
 }
 
 mod shared_duplicates {
-    //! With duplicates removed, a line shared by several entries is stored once, in the first entry's section. An entry whose
-    //! text is all shared has no section of its own, and must still be written with its translations, as a map is.
+    // With duplicates removed, a line shared by several entries is stored once, in the first entry's section. An entry whose
+    // text is all shared has no section of its own, and must still be written with its translations, as a map is.
 
     use rvpacker_txt_rs_lib::{DuplicateMode, EngineType, Mode, core::Base};
     use serde_json::{Value as Json, from_slice};

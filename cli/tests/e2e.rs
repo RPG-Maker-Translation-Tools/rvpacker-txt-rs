@@ -268,7 +268,23 @@ fn database_skip_is_accepted_on_rm2k() {
 }
 
 #[test]
-fn append_with_ignore_needs_an_ignore_file() {
+fn append_skips_loading_translation_for_unchanged_items() {
+    let root = TempDir::new().unwrap();
+    let game = mv_fixture(root.path());
+    fs::write(game.join("data/Items.json"), r#"[null,{"id":1,"name":"Potion"}]"#).unwrap();
+    let read = run(&cli(&game, &game, &["read"]));
+    assert!(read.status.success(), "{}", stderr(&read));
+
+    // Invalid UTF-8 would fail the run if append loaded the translation.
+    let items = game.join("translation/items.txt");
+    fs::write(&items, [0xff]).unwrap();
+    let append = run(&cli(&game, &game, &["read", "-r", "append"]));
+    assert!(append.status.success(), "{}", stderr(&append));
+    assert_eq!(fs::read(items).unwrap(), [0xff]);
+}
+
+#[test]
+fn append_with_ignore_accepts_a_missing_ignore_file() {
     let root = TempDir::new().unwrap();
     let www = mv_fixture(root.path());
     let out = root.path().join("out");
@@ -276,8 +292,7 @@ fn append_with_ignore_needs_an_ignore_file() {
 
     let append = run(&cli(&www, &out, &["read", "--mode", "append", "--ignore"]));
 
-    assert_handled_failure(&append);
-    assert!(stderr(&append).contains(".rvpacker-ignore"));
+    assert!(append.status.success(), "{}", stderr(&append));
 }
 
 #[test]
@@ -474,10 +489,6 @@ fn read_with_ignore_drops_the_listed_lines() {
 }
 
 #[test]
-#[allow(
-    clippy::assert_is_empty,
-    reason = "The assertion directly expresses the expected emptiness."
-)]
 fn probe_ini_title_prints_the_decoded_title_only() {
     let root = TempDir::new().unwrap();
     let game = root.path().join("game");
@@ -594,6 +605,65 @@ fn serde_respects_custom_markers_from_metadata() {
     let restored = fs::read_to_string(&system_txt).unwrap();
     assert!(restored.contains("//ID||7"), "{restored}");
     assert!(restored.contains("G||Gold"), "{restored}");
+}
+
+#[test]
+fn read_refuses_to_change_saved_format_without_rebuilding() {
+    let root = TempDir::new().unwrap();
+    let www = mv_fixture(root.path());
+    let metadata = www.join("translation/.rvpacker-metadata");
+    let read = run(&cli(&www, &www, &["read"]));
+    assert!(read.status.success(), "{}", stderr(&read));
+    let original = fs::read(&metadata).unwrap();
+
+    for args in [
+        &["read", "--line-separator", "|"][..],
+        &["read", "-r", "append", "--line-break", "BR"],
+        &["read", "-r", "force-append", "-S", "--comment-prefix", "//"],
+        &["read", "--duplicate-mode", "remove"],
+    ] {
+        let failed = run(&cli(&www, &www, args));
+        assert_handled_failure(&failed);
+        assert!(stderr(&failed).contains("-r force"), "{}", stderr(&failed));
+        assert_eq!(fs::read(&metadata).unwrap(), original);
+    }
+
+    let force = run(&cli(
+        &www,
+        &www,
+        &["read", "-r", "force", "-S", "--line-separator", "|"],
+    ));
+    assert!(force.status.success(), "{}", stderr(&force));
+    assert!(
+        fs::read_to_string(www.join("translation/system.txt"))
+            .unwrap()
+            .contains("G|")
+    );
+}
+
+#[test]
+fn rm2k_write_replaces_only_the_encoded_ini_title() {
+    let root = TempDir::new().unwrap();
+    let game = rm2k_fixture(root.path(), "game");
+    let ini = game.join("RPG_RT.ini");
+    let source = b"[RPG_RT]\r\nGameTitle=Original\r\nOther=\xff\r\n";
+    fs::write(&ini, source).unwrap();
+    let read = run(&cli(
+        &game,
+        &game,
+        &["read", "--read-encoding", "utf-8", "--use-ini-title"],
+    ));
+    assert!(read.status.success(), "{}", stderr(&read));
+    let terms = game.join("translation/terms.txt");
+    let text = fs::read_to_string(&terms).unwrap();
+    fs::write(terms, text.replace("Original<#>", "Original<#>Caf\u{e9}")).unwrap();
+    let write = run(&cli(&game, &game, &["write", "--write-encoding", "windows-1252"]));
+    assert!(write.status.success(), "{}", stderr(&write));
+    assert_eq!(fs::read(ini).unwrap(), source);
+    assert_eq!(
+        fs::read(game.join("output/RPG_RT.ini")).unwrap(),
+        b"[RPG_RT]\r\nGameTitle=Caf\xe9\r\nOther=\xff\r\n"
+    );
 }
 
 #[test]

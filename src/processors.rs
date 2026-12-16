@@ -1,3 +1,29 @@
+//! Extract and rebuild a game's files on disk with [`Processor`].
+//!
+//! ```no_run
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, Processor};
+//! use std::path::Path;
+//!
+//! let mut project = Processor::new(Mode::read());
+//! let engine = EngineType::MVMZ;
+//! let source = "Game/www/data";
+//! let translations = "Game/translation";
+//!
+//! project.process(engine, source, translations, None)?;
+//!
+//! // After editing the .txt files, rebuild into a separate directory.
+//! project.mode = Mode::Write;
+//! project.process(engine, source, translations, Some(Path::new("Game/output")))?;
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+//!
+//! For a game update, use `Mode::Read { append: true, force: false }`.
+//! Persist [`Processor::hashes`] between reads to skip unchanged files.
+//! Run only one job per translation directory.
+//!
+//! See [`write_translation_file`] for saving editor changes, [`content_hash`] for
+//! fingerprinting a single file and [`crate::core::Base`] for in-memory processing.
+
 use crate::{
     ProcessedData, RPGMFileType,
     constants::RVPACKER_IGNORE_FILE,
@@ -608,10 +634,14 @@ impl Processor {
 
             jobs.into_par_iter()
                 .map(|(path, translation_file_path)| {
-                    let translation = load_translation(mode, &translation_file_path)?;
                     let file = Loaded::load(&path, duplicate_mode, mode, hashes, |_, content| {
                         parse_rpgm_file(content, engine_type).map(Some)
                     })?;
+                    let translation = if file.prepared.is_some() {
+                        load_translation(mode, &translation_file_path)?
+                    } else {
+                        None
+                    };
                     Ok((file, translation, translation_file_path))
                 })
                 .collect::<Result<Vec<_>, Error>>()?
@@ -1098,7 +1128,7 @@ fn collect_wolf_maps(directory: &Path, root: &Path, maps: &mut Vec<WolfSource>) 
     for entry in dir_entries(directory)? {
         let path = entry.path();
 
-        if path.is_dir() {
+        if entry.file_type().map_err(|e| Error::Io(path.clone(), e))?.is_dir() {
             collect_wolf_maps(&path, root, maps)?;
         } else if path
             .extension()

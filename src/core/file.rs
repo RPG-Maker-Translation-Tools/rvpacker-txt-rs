@@ -1,3 +1,14 @@
+//! Find and filter game files, and read titles and ignore files.
+//!
+//! [`get_ini_title`] returns the raw title bytes of `Game.ini`, [`parse_ignore`] reads `.rvpacker-ignore`.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::core::get_ini_title;
+//!
+//! assert_eq!(get_ini_title(b"[Game]\nTitle=Quest\n")?, b"Quest");
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::Base;
 use crate::{
     get_ignore_entry_comment, get_line_separator,

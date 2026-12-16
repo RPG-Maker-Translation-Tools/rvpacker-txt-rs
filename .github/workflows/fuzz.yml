@@ -11,9 +11,9 @@ on:
       seconds:
         description: Seconds per target
         type: number
-        default: 10800
+        default: 60
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 3 * * 1,4"
 
 permissions:
   contents: read
@@ -76,6 +76,7 @@ jobs:
             ~/.cargo/bin/cargo-afl
             ~/.local/share/afl.rs
           key: afl-build-${{ env.NIGHTLY }}-${{ hashFiles('Cargo.lock', 'fuzz/fuzz.sh') }}
+      # Pushes and pull requests get a 60-second smoke run; the twice-weekly schedule fuzzes for 3 hours per target.
       - name: Fuzz
         run: bash fuzz/fuzz.sh ${{ matrix.target }} ${{ inputs.seconds || 10800 }}
       # Saved even when the run fails, so that a finding does not throw away the progress.

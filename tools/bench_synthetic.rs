@@ -1,19 +1,3 @@
-//! Generates a large synthetic MV/MZ game, then times a full read and a full write of it.
-//!
-//! Run once per hasher and compare:
-//!   cargo run --profile opt --example `bench_synthetic`
-//!   cargo run --profile opt --features gxhash --example `bench_synthetic`
-//! (`RUSTFLAGS="-C target-cpu=native"` or `+aes` is needed for gxhash.)
-//! Args: [maps=300] [`events_per_map=60`] [runs=7] [`stress_strings=0`]
-//! e.g. `-- 0 0 7 50000` for only ~50k unique strings of 3..8192 chars.
-
-// The sizes printed and generated here are far inside `f64`'s exact range.
-#![allow(
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss
-)]
-
 use rvpacker_txt_rs_lib::{EngineType, Error, FileFlags, Mode, Processor};
 use std::{
     env::args,

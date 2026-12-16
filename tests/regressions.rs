@@ -1,15 +1,5 @@
-//! Audit fixes, followups, regression tests, and fuzz-target regressions.
-
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
-)]
-#![allow(
-    clippy::needless_pass_by_value,
-    reason = "Ownership keeps the call site simple and does not require an extra copy."
-)]
 mod audit_fixes {
-    //! Regressions for ways a run could lose or fail to apply a user's translations.
+    // Regressions for ways a run could lose or fail to apply a user's translations.
 
     use rvpacker_txt_rs_lib::{
         BaseFlags, DuplicateMode, EngineType, Error, FileFlags, Mode, ProcessedData, Processor, core::Base,
@@ -271,7 +261,7 @@ mod audit_fixes {
 }
 
 mod audit_followups {
-    //! Regressions for silently lost translations, ignored input and unnamed errors.
+    // Regressions for silently lost translations, ignored input and unnamed errors.
 
     use rvpacker_txt_rs_lib::{
         BaseFlags, DuplicateMode, EngineType, Error, FileFlags, Mode, ProcessedData, Processor, RPGMFileType,
@@ -976,8 +966,8 @@ mod audit_regressions {
 }
 
 mod fuzz_regressions {
-    //! Inputs that crashed the fuzz targets, replayed through the same code as `fuzz/fuzz_targets/`. Those targets only run
-    //! under libFuzzer, so each body is copied here: they keep the crashes from coming back in a plain `cargo test`.
+    // Inputs that crashed the fuzz targets, replayed through the same code as `fuzz/fuzz_targets/`. Those targets only run
+    // under libFuzzer, so each body is copied here: they keep the crashes from coming back in a plain `cargo test`.
 
     use rvpacker_txt_rs_lib::{
         DuplicateMode, EngineType, Mode, core::Base, get_ini_title, get_ini_title_rm2k, get_system_title, parse_ignore,
@@ -1073,7 +1063,7 @@ mod fuzz_regressions {
 }
 
 mod mvmz_script_lines {
-    //! MV/MZ command 655 continues a Script command (355), so it is code, not text.
+    // MV/MZ command 655 continues a Script command (355), so it is code, not text.
 
     use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
 
@@ -1101,7 +1091,7 @@ mod mvmz_script_lines {
 }
 
 mod user_comments {
-    //! A comment that only starts with the letters of a metadata marker is still a comment.
+    // A comment that only starts with the letters of a metadata marker is still a comment.
 
     use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
 

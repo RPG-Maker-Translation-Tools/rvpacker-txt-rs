@@ -1,7 +1,3 @@
-# Writes the VX Ace map and MapInfos that tests/marshal_extraction.rs (mod vxace_text) reads. Keep the expected text there in step with this file.
-#
-#   ruby generate.rb
-#
 # Stub classes stand in for the game's RPG classes: Marshal needs their names and instance variables only.
 
 module RPG

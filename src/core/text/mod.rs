@@ -1,8 +1,22 @@
-//! Text handling shared by every file kind, and the `.txt` format's contract.
+//! Preview the last filled translation in a row, including its line breaks.
 //!
-//! [`CustomReplace`] and [`split_translation_line`] define how a translation line
-//! is written and read back, so anything else parsing these files - a GUI, a CLI -
-//! can rely on the same functions rather than reimplementing them.
+//! ```
+//! use rvpacker_txt_rs_lib::core::text::{CustomReplace, TranslationLine, split_translation_line};
+//!
+//! let row = r"Welcome\#back!<#>Hola<#>¡Bienvenido\#de nuevo!<#>";
+//! let TranslationLine::Split { translation, .. } = split_translation_line(row, true) else {
+//!     panic!("Expected a translated row");
+//! };
+//! assert_eq!(translation, "¡Bienvenido\nde nuevo!");
+//! assert_eq!(translation.normalize(), r"¡Bienvenido\#de nuevo!");
+//! ```
+//!
+//! [`split_translation_line`] with `false` keeps line-break markers for editing.
+//! With `true`, an empty translation yields [`TranslationLine::Untranslated`].
+//! A missing separator yields [`TranslationLine::Malformed`].
+//!
+//! See [`crate::serde`] to preserve every translation column, [`string_is_only_symbols`]
+//! to filter punctuation-only rows and [`latinize_string`] to convert common CJK punctuation.
 
 use crate::{constants::is_symbol, get_id_comment, get_line_break, get_line_separator, types::TranslationEntry};
 use memchr::{memchr2, memmem};
@@ -337,5 +351,4 @@ pub fn string_is_only_symbols(string: &str) -> bool {
 }
 
 #[cfg(test)]
-#[path = "text_tests.rs"]
 mod tests;

@@ -7,6 +7,14 @@
 //! their own extraction/injection directly against `rm2k-lib`'s structs, while
 //! reusing everything engine-agnostic on [`super::Base`]: translation
 //! bookkeeping, ignore files, duplicate handling, txt serialization.
+//!
+//! ```no_run
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, Processor};
+//!
+//! let mut project = Processor::new(Mode::read());
+//! project.process(EngineType::RM2K, "Game", "Game/translation", None)?;
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
 
 mod database;
 mod event_list;

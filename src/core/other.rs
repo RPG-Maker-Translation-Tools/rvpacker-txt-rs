@@ -1,3 +1,17 @@
+//! Database files: actors, items, common events and the rest.
+//!
+//! [`Base::process_other`] returns translation rows on read and purge, and the rebuilt file on write.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let items = br#"[null,{"id":1,"name":"Potion","description":"","note":""}]"#;
+//! let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+//! let rows = base.process_other("Items.json", items, None)?.expect("one item");
+//! assert!(std::str::from_utf8(rows.as_ref()).unwrap().contains("Potion<#>"));
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::{Base, parse_rpgm_file, string_is_only_symbols};
 use crate::{
     CommentPos, ProcessedData,

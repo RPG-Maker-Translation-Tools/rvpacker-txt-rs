@@ -1,7 +1,3 @@
-//! Parsing of the things around the translation files: `.rvpacker-ignore`
-//! sections, filenames, titles, and the enums that survive a round trip through
-//! their serialized forms.
-
 use rvpacker_txt_rs_lib::{
     DuplicateMode, EngineType, Error, FileFlags, Mode, RPGMFileType, core::Base, filter_other, get_ini_title,
     get_system_title, parse_ignore,
@@ -323,7 +319,7 @@ fn base_and_processor_both_default_to_allow_duplicates() {
 }
 
 mod types {
-    //! The small parsers and converters of `types`: what a caller's strings, extensions and numbers turn into.
+    // The small parsers and converters of `types`: what a caller's strings, extensions and numbers turn into.
 
     use rvpacker_txt_rs_lib::{BaseFlags, DuplicateMode, EngineType, Error, FileFlags, RPGMFileType};
     use std::str::FromStr;
@@ -431,8 +427,8 @@ mod types {
 }
 
 mod entity {
-    //! Reading single values out of a raw data file by path, and the RM2K entry
-    //! names a message code needs.
+    // Reading single values out of a raw data file by path, and the RM2K entry
+    // names a message code needs.
 
     use rvpacker_txt_rs_lib::{
         EngineType, Error,

@@ -119,7 +119,7 @@ jobs:
         with:
           workspaces: .
       # Without gxhash: its short-input reads are undefined under Stacked Borrows and the crate can't guard them (see
-      # src/hasher.rs). rapidhash covers the same code. The serde formats are left out too, since their parsers would take
+      # src/hasher/mod.rs). rapidhash covers the same code. The serde formats are left out too, since their parsers would take
       # hours under Miri.
       - run: cargo miri setup
       # Miri is slow, so it runs the unit tests and the tests that reach the crate's `unsafe`: the config, the save codec,
@@ -334,5 +334,21 @@ jobs:
         with:
           workspaces: .
       - run: cargo build --locked --all-features --examples
-      - name: Run the RM2K example with checked-in fixtures
-        run: cargo run --locked --all-features --example core_rm2k -- tests/RM2K windows-1252
+      - name: Run examples with bundled projects
+        run: |
+          for name in text entity save serde; do
+            target/debug/examples/"$name"
+          done
+          target/debug/examples/basic tests/RMVXACE/Data "$RUNNER_TEMP/translation" "$RUNNER_TEMP/output"
+          target/debug/examples/core tests/RMVXACE/Data
+          target/debug/examples/core tests/RMMV/js/plugins.js
+          target/debug/examples/json tests/RMVXACE/Data "$RUNNER_TEMP/json" "$RUNNER_TEMP/rebuilt"
+          target/debug/examples/core_rm2k tests/RM2K windows-1252
+          for engine in mvmz rm2k; do
+            source=tests/RMMV/data
+            encoding=utf-8
+            if [ "$engine" = rm2k ]; then source=tests/RM2K; encoding=windows-1252; fi
+            target/debug/examples/read "$engine" "$source" "$RUNNER_TEMP/$engine" "$encoding"
+            target/debug/examples/write "$engine" "$source" "$RUNNER_TEMP/$engine" "$RUNNER_TEMP/$engine-out" "$encoding"
+            target/debug/examples/purge "$engine" "$source" "$RUNNER_TEMP/$engine" "$encoding"
+          done

@@ -1,3 +1,22 @@
+//! Parse translation files and apply them on write.
+//!
+//! Its work shows through the `process_*` methods of [`Base`](crate::core::Base):
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let items = br#"[null,{"id":1,"name":"Potion","description":"",  "note":""}]"#;
+//! let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+//! let rows = base.process_other("Items.json", items, None)?.expect("one item");
+//! let translation = std::str::from_utf8(rows.as_ref()).unwrap().replace("Potion<#>", "Potion<#>Elixir");
+//!
+//! base.mode = Mode::Write;
+//! let file = base.process_other("Items.json", items, Some(&translation))?.expect("rebuilt file");
+//! let file = std::str::from_utf8(file.as_ref()).unwrap();
+//! assert!(file.contains("Elixir"));
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::{
     Base, CustomReplace, DISPLAY_NAME_POS, LineSplitter, RM2K_GAME_TITLE_ID, SYSTEM_GAME_TITLE_ID, TranslationLine,
     push_entries, push_metadata,

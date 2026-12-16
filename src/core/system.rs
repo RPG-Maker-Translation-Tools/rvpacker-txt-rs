@@ -1,3 +1,17 @@
+//! System settings, vocabulary and the game title.
+//!
+//! [`Base::process_system`] takes `System.json` or `System.r*data`.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let system = br#"{"gameTitle":"Quest","currencyUnit":"Gold"}"#;
+//! let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+//! let rows = base.process_system(system, None)?.expect("some text");
+//! assert!(std::str::from_utf8(rows.as_ref()).unwrap().contains("Quest"));
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::{Base, SYSTEM_GAME_TITLE_ID, parse_rpgm_file};
 use crate::{
     CommentPos, ProcessedData,

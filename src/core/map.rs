@@ -1,3 +1,22 @@
+//! Maps, which share one `maps.txt`.
+//!
+//! Call [`Base::begin_maps`], then [`Base::process_map`] per map, then [`Base::finish_maps`].
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let infos = br#"[null,{"id":1,"name":"Town","order":1}]"#;
+//! let map = br#"{"displayName":"","events":[null,{"id":1,"pages":[{"list":[
+//!     {"code":401,"indent":0,"parameters":["Hello!"]},{"code":0,"indent":0,"parameters":[]}]}]}]}"#;
+//!
+//! let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+//! base.begin_maps(infos, None)?;
+//! base.process_map("Map001.json", map)?;
+//! let rows = base.finish_maps();
+//! assert!(std::str::from_utf8(rows.as_ref()).unwrap().contains("Hello!<#>"));
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::{
     Base, CustomReplace, DISPLAY_NAME_POS, FlushedLines, TranslationLine,
     base::Accumulated,

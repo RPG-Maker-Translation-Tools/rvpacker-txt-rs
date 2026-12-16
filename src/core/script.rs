@@ -1,3 +1,16 @@
+//! XP, VX and VX Ace Ruby scripts.
+//!
+//! [`Base::process_scripts`] takes the content of a `Scripts` data file and translates its string literals.
+//!
+//! ```no_run
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let scripts = std::fs::read("Data/Scripts.rvdata2").unwrap();
+//! let mut base = Base::new(Mode::read(), EngineType::VXAce);
+//! let rows = base.process_scripts(&scripts, None)?;
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::{Base, string_is_only_symbols};
 use crate::{
     CommentPos, ProcessedData,
@@ -25,7 +38,7 @@ static SCRIPT_REGEXPS: LazyLock<[Regex; 5]> = LazyLock::new(|| {
         Regex::new(r"(Graphics|Data|Audio|Movies|System)\/.*\/?").expect("valid regex"),
         Regex::new(r"r[xv]data2?$").expect("valid regex"),
         Regex::new(r".*\(").expect("valid regex"),
-        Regex::new(r"^([\d\p{P}+-]*|[\p{P}+-]&*)$").expect("valid regex"),
+        Regex::new(r"^[\d\p{P}+-]*$").expect("valid regex"),
         Regex::new(r"^(Actor<id>|ExtraDropItem|EquipLearnSkill|GameOver|Iconset|Window|true|false|MActor%d|[wr]b|\\f|\\n|\[[A-Z]*\])$")
             .expect("valid regex"),
     ]
@@ -40,18 +53,20 @@ pub(super) fn warm_up() {
 }
 
 /// `text` fit for a string literal quoted with `quote`: every `quote` in it that is not escaped already gets a
-/// backslash, or it would end the literal early.
+/// backslash, or it would end the literal early. Escape Ruby interpolation in double quotes too.
 pub(super) fn escape_quote(text: &str, quote: char) -> Cow<'_, str> {
     let trailing = text.as_bytes().iter().rev().take_while(|&&byte| byte == b'\\').count();
-    if !text.contains(quote) && trailing.is_multiple_of(2) {
+    if trailing.is_multiple_of(2) && !text.contains(quote) && (quote != '"' || !text.contains('#')) {
         return Cow::Borrowed(text);
     }
 
     let mut escaped = String::with_capacity(text.len() + 1);
     let mut backslashes = 0_usize;
 
-    for char in text.chars() {
-        if char == quote && backslashes.is_multiple_of(2) {
+    let mut chars = text.chars();
+    while let Some(char) = chars.next() {
+        let interpolation = char == '#' && quote == '"' && chars.as_str().starts_with(['{', '@', '$']);
+        if (char == quote || interpolation) && backslashes.is_multiple_of(2) {
             escaped.push('\\');
         }
 
@@ -64,6 +79,16 @@ pub(super) fn escape_quote(text: &str, quote: char) -> Cow<'_, str> {
     }
 
     Cow::Owned(escaped)
+}
+
+#[test]
+fn escapes_ruby_interpolation_only_in_double_quotes() {
+    assert_eq!(escape_quote("a #{b}", '"'), r"a \#{b}");
+    assert_eq!(
+        escape_quote(r"#@x #$x \#{x} \\#{x} #1", '"'),
+        r"\#@x \#$x \#{x} \\\#{x} #1"
+    );
+    assert_eq!(escape_quote("a #{b}", '\''), "a #{b}");
 }
 
 /// The most bytes all scripts together may inflate to.

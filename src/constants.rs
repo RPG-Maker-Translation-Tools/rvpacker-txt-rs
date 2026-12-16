@@ -1,3 +1,18 @@
+//! Default translation markers and filenames for project settings.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::constants::{DEFAULT_COMMENT_PREFIX, DEFAULT_LINE_SEPARATOR};
+//!
+//! let header = format!("{DEFAULT_COMMENT_PREFIX}ID{DEFAULT_LINE_SEPARATOR}1");
+//! assert_eq!(header, "<!>ID<#>1");
+//! ```
+//!
+//! For custom project markers, read the active values with [`crate::get_line_separator`],
+//! [`crate::get_line_break`] and [`crate::get_comment_prefix`].
+//!
+//! [`RVPACKER_IGNORE_FILE`] names the exclusion list. The CLI stores settings and
+//! extraction hashes in [`RVPACKER_METADATA_FILE`].
+
 pub(crate) const COULD_NOT_SPLIT_LINE_MSG: &str = "Couldn't split line to source and translation parts.";
 pub(crate) const AT_POSITION_MSG: &str = "At position";
 pub(crate) const IN_FILE_MSG: &str = "In file";

@@ -1,7 +1,23 @@
-#![allow(
-    clippy::match_same_arms,
-    reason = "Separate arms keep the corresponding format variants visible."
-)]
+//! Choose which files [`crate::Processor`] should translate and how to handle repeated text.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{DuplicateMode, EngineType, FileFlags, Mode, Processor};
+//!
+//! let engine = EngineType::from_extension("rvdata2");
+//! assert_eq!(engine, Some(EngineType::VXAce));
+//!
+//! let mut project = Processor::new(Mode::read());
+//! project.file_flags = FileFlags::Map | FileFlags::CommonEvents;
+//! project.duplicate_mode = DuplicateMode::Allow;
+//! project.map_events = true; // Allow different translations in each map event.
+//! ```
+//!
+//! Keep the same [`DuplicateMode`] on write. [`BaseFlags`] controls ignore lists and
+//! obsolete translations. [`RPGMFileType`] identifies a file kind when skipping entries.
+//!
+//! [`crate::core::Base`] returns [`ProcessedData`] for in-memory work.
+//! [`Error::innermost`] exposes the cause of a failure inside a file.
+
 use crate::{get_line_separator, get_map_display_name_comment_prefix, get_map_order_comment, get_name_comment};
 use bitflags::bitflags;
 use indexmap::{IndexMap, IndexSet};
@@ -442,6 +458,9 @@ impl Deref for TranslationEntry {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// Invalid translation-file markers.
+    #[error("{0}")]
+    InvalidMarker(&'static str),
     /// A file couldn't be read or written. Holds the path.
     #[error("{0}: IO error occurred: {1}")]
     Io(PathBuf, io::Error),
@@ -751,7 +770,18 @@ impl FromStr for Mode {
 }
 
 #[derive(
-    Debug, Default, Clone, Copy, EnumIs, TryFromPrimitive, IntoPrimitive, Deserialize, Serialize, VariantNames,
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    EnumIs,
+    TryFromPrimitive,
+    IntoPrimitive,
+    Deserialize,
+    Serialize,
+    VariantNames,
 )]
 #[serde(into = "u8", try_from = "u8")]
 #[strum(serialize_all = "lowercase")]

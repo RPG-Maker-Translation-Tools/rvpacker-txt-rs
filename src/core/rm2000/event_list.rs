@@ -1,3 +1,15 @@
+//! Event commands of 2000/2003 maps and common events.
+//!
+//! `process_rm2k_commonevents` of [`Base`](crate::core::Base) walks them.
+//!
+//! ```no_run
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, Processor};
+//!
+//! let mut project = Processor::new(Mode::read());
+//! project.process(EngineType::RM2K, "Game", "Game/translation", None)?;
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::super::list::Walker;
 use super::{Base, string_is_only_symbols};
 use crate::Error;

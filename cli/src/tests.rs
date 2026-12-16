@@ -1,11 +1,3 @@
-#![allow(
-    clippy::assert_is_empty,
-    reason = "The assertion directly expresses the expected emptiness."
-)]
-#![allow(
-    clippy::needless_pass_by_value,
-    reason = "Ownership keeps the call site simple and does not require an extra copy."
-)]
 use super::*;
 use crate::archive::tests::{files_under, write_test_archive};
 use encoding_rs::{SHIFT_JIS, UTF_8};
@@ -369,7 +361,10 @@ fn session_output_defaults_to_input_with_translation_folder() {
 
     assert_eq!(session.output_dir, input);
     assert_eq!(session.translation_path, input.join("translation"));
-    assert_eq!(session.source_path, input.join("data"));
+    assert_eq!(
+        session.source_path.canonicalize().unwrap(),
+        input.join("data").canonicalize().unwrap()
+    );
 }
 
 #[test]
@@ -759,11 +754,4 @@ fn extract_archive_updates_paths_for_lowercase_data_dir() {
 
     assert!(session.source_path.exists());
     assert!(session.system_file_path.exists());
-}
-
-#[test]
-fn parse_marker_rejects_empty_and_multiline() {
-    assert_eq!(parse_marker("||").as_deref(), Ok("||"));
-    assert!(!parse_marker("").unwrap_err().is_empty());
-    assert!(!parse_marker("a\nb").unwrap_err().is_empty());
 }

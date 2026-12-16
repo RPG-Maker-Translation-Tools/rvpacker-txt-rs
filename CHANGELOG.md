@@ -1,3 +1,23 @@
+## [20.1.0] Unreleased
+
+### Added
+
+- Added `try_set_markers` to report invalid markers without panicking.
+
+### Changed
+
+- The CLI rejects changes to saved markers or duplicate mode unless you rebuild with `read -r force`.
+- Append accepts a missing `.rvpacker-ignore`.
+- Append skips loading unchanged database translations.
+- RM2K writes now save translated game titles in `output/RPG_RT.ini`.
+
+### Fixed
+
+- Ruby script translations now treat interpolation sequences as literal text in double quotes.
+- Wolf RPG map discovery skips directory symlinks.
+- JSON of deeply nested RPG Maker data and saves can be written back instead of failing with `recursion limit exceeded`.
+- XLSX export returns an error for text it would corrupt (`_xHHHH` followed by a control character).
+
 ## 20.0.0
 
 ### Breaking

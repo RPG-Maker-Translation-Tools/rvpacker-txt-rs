@@ -1,3 +1,15 @@
+//! [`Base`] holds the state of one run: mode, engine, encodings and translation bookkeeping.
+//!
+//! Set it up once, then feed it files with its `process_*` methods.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let mut base = Base::new(Mode::read(), EngineType::VXAce);
+//! base.set_write_encoding(None)?; // UTF-8
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::{CustomReplace, FlushedLines, IgnoreEntry, LineSplitter, Rm2kTreeIndex, text::canonical_newlines};
 use crate::{
     BaseFlags, Comments, IndexSetExt, ProcessedData, get_ignore_entry_comment, get_line_separator,

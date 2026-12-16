@@ -1,9 +1,3 @@
-//! Round trips through the `serde` module: a translation file exported to
-//! another format and imported back has to come out unchanged.
-//!
-//! The JSON schema is always available; the rest are behind their features, so
-//! this file only covers them under `--all-features`.
-
 use rvpacker_txt_rs_lib::{
     EngineType, FileFlags, Mode, Processor,
     serde::{export_json, import_json},
@@ -116,10 +110,6 @@ fn json_round_trips() {
 }
 
 #[test]
-#[allow(
-    clippy::assert_is_empty,
-    reason = "The assertion directly expresses the expected emptiness."
-)]
 fn the_json_export_is_valid_json() {
     let exported = export_json(&sample("items.txt")).expect("export failed");
     let value: serde_json::Value = serde_json::from_str(&exported).expect("not valid JSON");
@@ -366,10 +356,6 @@ fn xml_reads_direct_translation_element_without_translations_wrapper() {
 
 #[cfg(feature = "serde-xlsx")]
 #[test]
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
-)]
 fn xlsx_import_skips_blank_rows_between_entries() {
     use rvpacker_txt_rs_lib::serde::import_xlsx;
 
@@ -419,4 +405,18 @@ fn a_bom_that_starts_a_later_line_survives() {
 
     assert_eq!(first, second);
     assert!(first.ends_with("\u{feff}source"));
+}
+
+#[cfg(feature = "serde-xlsx")]
+#[test]
+fn xlsx_export_rejects_text_it_would_corrupt() {
+    use rvpacker_txt_rs_lib::serde::{export_xlsx, import_xlsx};
+
+    for text in ["_x000A\0", "_x000A\r", "a_x00e9\u{1b}b", "_x0041\u{ffff}"] {
+        assert!(export_xlsx(text).is_err(), "{text:?}");
+    }
+    for text in ["_x000A", "_x000A_", "_x000A\t", "_x00G0\0", "_x000\0", "a\0b"] {
+        let exported = export_xlsx(text).unwrap();
+        assert_eq!(import_xlsx(&exported).unwrap(), text, "{text:?}");
+    }
 }

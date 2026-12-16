@@ -1,7 +1,3 @@
-# Writes the save fixtures that tests/save.rs reads. Keep the expected values there in step with this file.
-#
-#   ruby generate.rb
-#
 # Stub classes stand in for the game's own: Marshal only needs their names and instance variables, and the
 # Marshal format is the same across Ruby versions.
 

@@ -1,5 +1,6 @@
 //! The small parsers: INI titles, system titles, ignore files, `LZString` saves and save summaries. The input is the raw
 //! file.
+
 use encoding_rs::SHIFT_JIS;
 use rvpacker_txt_rs_lib::{
     DuplicateMode, EngineType, get_ini_title, get_ini_title_rm2k, get_system_title, parse_ignore, save,

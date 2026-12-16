@@ -1,20 +1,6 @@
-//! Script decoding/filtering, plugin parameters, and system title handling.
-
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
-)]
-#![allow(
-    clippy::cast_possible_wrap,
-    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
-)]
-#![allow(
-    clippy::needless_pass_by_value,
-    reason = "Ownership keeps the call site simple and does not require an extra copy."
-)]
 mod plugins {
-    //! `js/plugins.js` processing: which strings are extracted, which are skipped,
-    //! what a malformed file is rejected for, and that a translation is written back.
+    // `js/plugins.js` processing: which strings are extracted, which are skipped,
+    // what a malformed file is rejected for, and that a translation is written back.
 
     use rvpacker_txt_rs_lib::{EngineType, Error, Mode, ProcessedData, core::Base};
     use serde_json::{Value, json};
@@ -241,7 +227,7 @@ mod plugins {
 }
 
 mod scripts_decode {
-    //! Malformed `Scripts` files are reported, not unwrapped, and text a write codepage cannot hold fails the file.
+    // Malformed `Scripts` files are reported, not unwrapped, and text a write codepage cannot hold fails the file.
 
     use rvpacker_txt_rs_lib::{EngineType, Error, FileFlags, Mode, Processor, core::Base};
     use std::{
@@ -326,8 +312,8 @@ mod scripts_decode {
 }
 
 mod scripts_plugins_system {
-    //! Scripts and plugins have no ids of their own, so their translations follow their names. A translated string goes back
-    //! into Ruby code as a valid literal, and a plugin file keeps its layout. The game title is translated like any line.
+    // Scripts and plugins have no ids of their own, so their translations follow their names. A translated string goes back
+    // into Ruby code as a valid literal, and a plugin file keeps its layout. The game title is translated like any line.
 
     use marshal_rs::dump;
     use rvpacker_txt_rs_lib::{EngineType, Mode, ProcessedData, core::Base, types::Scripts};

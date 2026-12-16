@@ -1,3 +1,18 @@
+//! MV and MZ plugin parameters.
+//!
+//! [`Base::process_plugins`] takes the content of `js/plugins.js`.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let plugins = br#"var $plugins =
+//! [{"name":"Greeting","status":true,"description":"","parameters":{"Text":"Hello there"}}];"#;
+//! let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+//! let rows = base.process_plugins(plugins, None)?.expect("one parameter");
+//! assert!(std::str::from_utf8(rows.as_ref()).unwrap().contains("Hello there<#>"));
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::Base;
 use crate::{
     CommentPos, ProcessedData,

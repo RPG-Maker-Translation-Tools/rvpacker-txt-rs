@@ -1,13 +1,5 @@
-#![allow(
-    clippy::assert_is_empty,
-    reason = "The assertion directly expresses the expected emptiness."
-)]
-#![allow(clippy::items_after_statements, reason = "Local items are kept beside their use.")]
-#![allow(
-    clippy::redundant_pub_crate,
-    reason = "Explicit crate visibility documents the intended module boundary."
-)]
 use super::*;
+
 /// Test-only entry with its content in memory, for archives the real packer would not write.
 #[derive(Clone)]
 pub(crate) struct MemEntry {
@@ -258,25 +250,6 @@ fn failed_rename_leaves_no_temp_file() {
 
     assert!(err.downcast_ref::<std::io::Error>().is_some(), "{err:#}");
     assert!(!output.join("Game.rgss2a.tmp").exists());
-}
-
-#[test]
-fn wording_keeps_each_command_text() {
-    let archive_skip = Wording::Archive.skipped_entry(UTF_8, b"x.png");
-    let read_skip = Wording::Read.skipped_entry(UTF_8, b"x.png");
-    assert!(archive_skip.contains("UTF-8"), "{archive_skip}");
-    assert!(archive_skip.contains("x.png"), "{archive_skip}");
-    assert!(read_skip.contains("UTF-8"), "{read_skip}");
-    assert!(read_skip.contains("x.png"), "{read_skip}");
-    assert_ne!(archive_skip, read_skip);
-
-    let path = Path::new("out/a.png");
-    let expected_path = path.display().to_string();
-    let archive_err = Wording::Archive.write_error(path);
-    let read_err = Wording::Read.write_error(path);
-    assert!(archive_err.contains(&expected_path), "{archive_err}");
-    assert!(read_err.contains(&expected_path), "{read_err}");
-    assert_ne!(archive_err, read_err);
 }
 
 #[test]
@@ -852,16 +825,7 @@ fn pass2_payload_read_failure_removes_partial_output_and_reports_io_error() {
     };
     let output = dir.path().join("out");
 
-    let err = extract_entries(
-        &mut reader,
-        &output,
-        UTF_8,
-        None,
-        "output directory",
-        Wording::Archive,
-        None,
-    )
-    .unwrap_err();
+    let err = extract_entries(&mut reader, &output, UTF_8, None, "output directory", None).unwrap_err();
 
     assert_eq!(
         err.downcast_ref::<io::Error>().map(io::Error::kind),
@@ -875,16 +839,7 @@ fn pass2_payload_read_failure_removes_partial_output_and_reports_io_error() {
 fn extract_entries_maps_archive_and_io_decode_errors() {
     let dir = tempdir().unwrap();
     let mut bad = std::io::Cursor::new(b"not an rgss archive".to_vec());
-    let err = extract_entries(
-        &mut bad,
-        dir.path(),
-        UTF_8,
-        None,
-        "output directory",
-        Wording::Archive,
-        None,
-    )
-    .unwrap_err();
+    let err = extract_entries(&mut bad, dir.path(), UTF_8, None, "output directory", None).unwrap_err();
     assert!(err.downcast_ref::<rpgmad_lib::ExtractError>().is_some(), "{err:#}");
 
     struct FailingReader;
@@ -898,16 +853,7 @@ fn extract_entries_maps_archive_and_io_decode_errors() {
             Ok(0)
         }
     }
-    let err = extract_entries(
-        &mut FailingReader,
-        dir.path(),
-        UTF_8,
-        None,
-        "output directory",
-        Wording::Archive,
-        None,
-    )
-    .unwrap_err();
+    let err = extract_entries(&mut FailingReader, dir.path(), UTF_8, None, "output directory", None).unwrap_err();
     assert_eq!(
         err.downcast_ref::<io::Error>().map(io::Error::kind),
         Some(io::ErrorKind::BrokenPipe)
@@ -955,16 +901,7 @@ fn extract_entries_with_nothing_planned_skips_rewind() {
         seeks: 0,
     };
     let mut wanted = HashSet::from(["missing.png".to_string()]);
-    let skipped = extract_entries(
-        &mut spy,
-        &output,
-        UTF_8,
-        Some(&mut wanted),
-        "output directory",
-        Wording::Archive,
-        None,
-    )
-    .unwrap();
+    let skipped = extract_entries(&mut spy, &output, UTF_8, Some(&mut wanted), "output directory", None).unwrap();
 
     assert_eq!(skipped, 1);
     assert_eq!(spy.seeks, 0);

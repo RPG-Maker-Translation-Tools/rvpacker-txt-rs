@@ -1,10 +1,4 @@
-//! Map caching, display-name comments, map ordering, and skipped-map filtering.
-
 mod mapping {
-    //! Translations must land on the map, event or item they were read from, by id: never by position in the file, the
-    //! order of `MapInfos`, or the order sections were written in. These tests use gapped ids (1, 4, 7), so a positional
-    //! mapping would put the translations of 4 and 7 into the files of 1 and 2.
-
     use rvpacker_txt_rs_lib::{DuplicateMode, EngineType, Mode, core::Base};
     use serde_json::{Value as Json, from_slice};
 
@@ -420,8 +414,8 @@ mod mapping {
 }
 
 mod cache {
-    //! When a read leaves `maps.txt` alone, and when it must rebuild it: with duplicates removed the map set is one cache
-    //! unit, so removing or renaming a map re-reads every map.
+    // When a read leaves `maps.txt` alone, and when it must rebuild it: with duplicates removed the map set is one cache
+    // unit, so removing or renaming a map re-reads every map.
 
     use rvpacker_txt_rs_lib::{DuplicateMode, EngineType, FileFlags, Mode, Processor};
     use std::{
@@ -563,8 +557,8 @@ mod cache {
 }
 
 mod display_name {
-    //! A map's display name is written back only when it has a translation: translating a map's text must not blank the
-    //! name the player sees.
+    // A map's display name is written back only when it has a translation: translating a map's text must not blank the
+    // name the player sees.
 
     use rvpacker_txt_rs_lib::{EngineType, Error, Mode, core::Base};
     use serde_json::{Value as Json, from_slice};
@@ -626,10 +620,6 @@ mod display_name {
     }
 
     #[test]
-    #[allow(
-        clippy::assert_is_empty,
-        reason = "The assertion directly expresses the expected emptiness."
-    )]
     fn a_map_with_nothing_to_translate_is_neither_listed_nor_written() {
         let infos = br#"[null,{"id":1,"name":"Town","order":1}]"#;
         let game = br#"{"displayName":"","events":false}"#;
@@ -682,7 +672,7 @@ mod display_name {
 }
 
 mod display_name_encoding {
-    //! A map's display name is untagged text like any other, so it is read in the read encoding.
+    // A map's display name is untagged text like any other, so it is read in the read encoding.
 
     use marshal_rs::arena::Arena;
     use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
@@ -787,8 +777,8 @@ mod display_name_encoding {
 }
 
 mod skipped {
-    //! Maps listed in `skip_maps` or `skip_events` are carried over by purge and append: their sections stay as they are,
-    //! and with duplicates removed their lines are neither dropped nor repeated under another map.
+    // Maps listed in `skip_maps` or `skip_events` are carried over by purge and append: their sections stay as they are,
+    // and with duplicates removed their lines are neither dropped nor repeated under another map.
 
     use rvpacker_txt_rs_lib::{DuplicateMode, EngineType, FileFlags, Mode, Processor, RPGMFileType};
     use std::{
@@ -1001,10 +991,6 @@ mod skipped {
     }
 
     #[test]
-    #[allow(
-        clippy::case_sensitive_file_extension_comparisons,
-        reason = "These names use the canonical case-sensitive format extensions."
-    )]
     fn rm2k_maps_skipped_through_skip_events_behave_like_skip_maps() {
         let (maps, written) = rm2k_lifecycle(false);
         let (events, written_through_events) = rm2k_lifecycle(true);

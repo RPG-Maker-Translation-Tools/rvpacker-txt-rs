@@ -1,11 +1,3 @@
-#![allow(
-    clippy::assert_is_empty,
-    reason = "The assertion directly expresses the expected emptiness."
-)]
-#![allow(
-    clippy::similar_names,
-    reason = "Names reflect the corresponding format fields or test cases."
-)]
 use rvpacker_txt_rs_lib::{
     EngineType, Error,
     save::{dump, get_save_summary, load},
@@ -280,8 +272,8 @@ fn mz_save_rejects_decompressed_payload_exceeding_limit() {
 }
 
 mod rm2k {
-    //! RM2K/2003 save summaries (`SaveNN.lsd`). The saves are built here with rm2k-lib's own writer, so no game file is needed:
-    //! a save holding only the magic header loads with every field at its default, and the test sets the fields it reads.
+    // RM2K/2003 save summaries (`SaveNN.lsd`). The saves are built here with rm2k-lib's own writer, so no game file is needed:
+    // a save holding only the magic header loads with every field at its default, and the test sets the fields it reads.
 
     use rm2k::{
         engine::{Engine, SaveOpt},

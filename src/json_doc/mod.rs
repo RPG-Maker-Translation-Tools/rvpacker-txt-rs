@@ -5,6 +5,23 @@
 //! unless it holds an escape, and numbers stay unparsed until asked for, so parsing a file allocates a handful of
 //! vectors rather than one heap object per value, and dropping it frees only those. Writing copies the source and
 //! splices the replaced values in, so every byte nothing touched stays as it was.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let items = br#"[null,{"id":1,"name":"Potion","description":"",  "note":""}]"#;
+//! let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+//! let rows = base.process_other("Items.json", items, None)?.expect("one item");
+//! let translation = std::str::from_utf8(rows.as_ref()).unwrap().replace("Potion<#>", "Potion<#>Elixir");
+//!
+//! base.mode = Mode::Write;
+//! let file = base.process_other("Items.json", items, Some(&translation))?.expect("rebuilt file");
+//! let file = std::str::from_utf8(file.as_ref()).unwrap();
+//! assert!(file.contains("Elixir"));
+//! // Bytes nothing touched stay as they were.
+//! assert!(file.contains(r#""description":"",  "note":"""#));
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
 
 use crate::types::IndexMapGx;
 use serde::de::Error as _;
@@ -291,7 +308,6 @@ impl Parser<'_> {
     }
 
     /// Iterative rather than recursive, so deeply nested input can't overflow the stack.
-    #[allow(clippy::type_complexity)]
     fn parse(mut self) -> Result<(Vec<Node>, Vec<NodeId>, Vec<String>, NodeId), serde_json::Error> {
         let mut finished: Option<NodeId> = None;
 
@@ -589,5 +605,4 @@ impl JsonDoc {
 }
 
 #[cfg(test)]
-#[path = "json_doc_tests.rs"]
 mod tests;

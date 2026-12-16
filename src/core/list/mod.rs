@@ -1,3 +1,18 @@
+//! Walk event command lists and extract or replace the text they show.
+//!
+//! Maps, common events and troops go through it, as here with [`Base::process_other`](crate::core::Base::process_other).
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let events = br#"[null,{"id":1,"name":"","list":[
+//!     {"code":401,"indent":0,"parameters":["Hello!"]},{"code":0,"indent":0,"parameters":[]}]}]"#;
+//! let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+//! let rows = base.process_other("CommonEvents.json", events, None)?.expect("one line");
+//! assert!(std::str::from_utf8(rows.as_ref()).unwrap().contains("Hello!<#>"));
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::{Base, string_is_only_symbols};
 use crate::{
     marshal_compat::Value,
@@ -386,5 +401,4 @@ fn ats_dialogue_prefix_len(string: &str) -> Option<usize> {
 }
 
 #[cfg(test)]
-#[path = "list_tests.rs"]
 mod tests;

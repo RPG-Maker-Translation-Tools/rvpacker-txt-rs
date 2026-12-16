@@ -19,6 +19,8 @@ exclude = [
     "/.gitattributes",
     "/examples",
     "/tests",
+    "/tools",
+    "/docs",
     "/CHANGELOG.md",
     "/rustfmt.toml",
 ]
@@ -31,7 +33,7 @@ members = [".", "cli", "fuzz"]
 resolver = "3"
 
 [workspace.package]
-version = "20.0.0"
+version = "20.1.0"
 edition = "2024"
 rust-version = "1.89.0"
 authors = ["savannstm <savannstm@gmail.com>"]
@@ -46,7 +48,7 @@ pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 
 [workspace.lints.rust]
-# cargo-afl builds with `--cfg fuzzing`; `src/hasher.rs` and the Wolf fuzz hook use it.
+# cargo-afl builds with `--cfg fuzzing`; `src/hasher/mod.rs` and the Wolf fuzz hook use it.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [features]
@@ -81,9 +83,9 @@ rapidhash = "4.5.1"
 rayon = "1.12.0"
 regex = "1.13.2"
 rm2k-lib = { version = "2.0.0", features = ["serde"] }
-rust_xlsxwriter = { version = "0.105.0", optional = true }
+rust_xlsxwriter = { version = "0.106.0", optional = true }
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
+serde_json = { version = "1.0.157", features = ["unbounded_depth"] }
 smallvec = "1.16.6"
 strum = { version = "0.28.0", features = ["derive"] }
 thiserror = "2.0.21"
@@ -93,6 +95,10 @@ yaml_serde = { version = "0.10.7", optional = true }
 # For the tests over real Wolf RPG Editor games, which unpack them
 fenriir = { version = "1.0.0" }
 proptest = "1.12.0"
+
+[[example]]
+name = "bench_synthetic"
+path = "tools/bench_synthetic.rs"
 
 [profile.release]
 panic = "abort"

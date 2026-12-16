@@ -10,23 +10,15 @@
 //!
 //! Only text that is shown to the player is taken from events: messages, choices and text pictures. String variables,
 //! string conditions and calls by name are left out, since translating them can break the game's logic.
+//!
+//! ```no_run
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, Processor};
+//!
+//! let mut project = Processor::new(Mode::read());
+//! project.process(EngineType::Wolf, "Game/Data", "Game/translation", None)?;
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
 
-#![allow(
-    clippy::case_sensitive_file_extension_comparisons,
-    reason = "These names use the canonical case-sensitive format extensions."
-)]
-#![allow(
-    clippy::chunks_exact_to_as_chunks,
-    reason = "The iterator intentionally processes complete records."
-)]
-#![allow(
-    clippy::redundant_pub_crate,
-    reason = "Explicit crate visibility documents the intended module boundary."
-)]
-#![allow(
-    clippy::too_many_lines,
-    reason = "Keep the complete format operation or test scenario together."
-)]
 use super::{Base, string_is_only_symbols, text::canonical_newlines};
 use crate::{
     CommentPos, ProcessedData,
@@ -49,7 +41,7 @@ use fenriir::{
 use std::borrow::Cow;
 
 /// The databases of `BasicData`, in the order their sections are numbered.
-pub(crate) const WOLF_DATABASES: [&str; 3] = ["DataBase", "CDataBase", "SysDatabase"];
+pub const WOLF_DATABASES: [&str; 3] = ["DataBase", "CDataBase", "SysDatabase"];
 
 /// The kind of a database field that is filled by picking a file.
 const FILE_FIELD: u8 = 1;
@@ -61,15 +53,15 @@ const TYPES_PER_DATABASE: u32 = 10_000;
 const FIRST_UNLISTED_MAP: u32 = 30_000;
 
 /// A game file: its path relative to the data directory, with `/` separators, and its content.
-pub(crate) type WolfSource = (String, Vec<u8>);
+pub type WolfSource = (String, Vec<u8>);
 
 /// What one translation file's pass produced: translation data on read and purge, and on write the new content of
 /// each source that changed, by its index.
-pub(crate) type WolfOutput = (Option<ProcessedData>, Vec<(usize, Vec<u8>)>);
+pub type WolfOutput = (Option<ProcessedData>, Vec<(usize, Vec<u8>)>);
 
 /// The codepages the caller asked for, which only apply to the files of Wolf 2.x: later ones say they are UTF-8.
 #[derive(Clone, Copy)]
-pub(crate) struct WolfEncodings {
+pub struct WolfEncodings {
     pub read: Option<&'static Encoding>,
     pub write: Option<&'static Encoding>,
 }
@@ -135,10 +127,7 @@ impl Base {
     }
 
     /// Runs the current mode over the sources of one translation file.
-    #[allow(
-        clippy::iter_on_single_items,
-        reason = "Keep the existing explicit API and format-oriented organization."
-    )]
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn process_wolf_files(
         &mut self,
         file_type: RPGMFileType,
@@ -222,7 +211,7 @@ impl Base {
 
             RPGMFileType::WolfDatabase => {
                 // A `.dat` and its `.project`, one after the other
-                for (pair, sources) in sources.chunks_exact(2).enumerate() {
+                for (pair, sources) in sources.as_chunks::<2>().0.iter().enumerate() {
                     let (path, content) = &sources[0];
                     let in_file = |error: WolfError| Error::from(error).in_file(path);
                     let dat = Decoded::load(content, FileType::DataBase, None).map_err(in_file)?;
@@ -437,5 +426,4 @@ impl Base {
 }
 
 #[cfg(test)]
-#[path = "wolf_tests.rs"]
 mod tests;

@@ -1,38 +1,37 @@
-//! Driving `core::Base` directly, instead of through `Processor`, for the
-//! JSON/Marshal-backed engines (MV/MZ, VX Ace, VX, XP).
-//!
-//! `Processor` (see `examples/read.rs`/`write.rs`/`purge.rs`) is the file-system
-//! driver every consumer should reach for first; this example is for a caller
-//! that already has file contents in hand (a GUI loading one file at a time,
-//! say) and wants to call the extraction/injection logic itself.
-
 use rvpacker_txt_rs_lib::{EngineType, Error, Mode, ProcessedData, core::Base};
-use std::fs::read;
+use std::{
+    fs::read,
+    path::{Path, PathBuf},
+};
 
 fn main() -> Result<(), Error> {
-    map_example()?;
-    other_example()?;
-    system_example()?;
-    scripts_example()?; // XP/VX/VX Ace only.
-    plugins_example()?; // MV/MZ only.
-    Ok(())
+    let mut args = std::env::args_os().skip(1).map(PathBuf::from);
+    let (Some(path), None) = (args.next(), args.next()) else {
+        eprintln!("usage: core <VX Ace Data directory or MV/MZ plugins.js>");
+        std::process::exit(2);
+    };
+    if path.is_file() {
+        return plugins_example(&path);
+    }
+    map_example(&path)?;
+    other_example(&path)?;
+    system_example(&path)?;
+    scripts_example(&path)
 }
 
 /// Maps are the one kind processed as a run, not one shot: `MapInfos.*` is
 /// parsed once and reused across every `MapNNN.*` in the run, and every map's
 /// output accumulates into one `maps.txt`.
-fn map_example() -> Result<(), Error> {
+fn map_example(data: &Path) -> Result<(), Error> {
     let mut base = Base::new(Mode::read(), EngineType::VXAce);
 
-    let mapinfos_content =
-        read("C:/Game/Data/MapInfos.rvdata2").map_err(|e| Error::Io("MapInfos.rvdata2".into(), e))?;
+    let mapinfos_content = content_for(data, "MapInfos.rvdata2")?;
 
     // `None` on read: nothing to translate yet, so this only extracts.
     base.begin_maps(&mapinfos_content, None)?;
 
     for filename in ["Map001.rvdata2", "Map002.rvdata2"] {
-        let path = format!("C:/Game/Data/{filename}");
-        let content = read(&path).map_err(|e| Error::Io(path.into(), e))?;
+        let content = content_for(data, filename)?;
 
         base.process_map(filename, &content)?;
     }
@@ -52,7 +51,7 @@ fn map_example() -> Result<(), Error> {
     write_base.begin_maps(&mapinfos_content, Some(&maps_txt))?;
 
     if let Some(ProcessedData::RPGMData(rewritten)) =
-        write_base.process_map("Map001.rvdata2", &content_for("Map001.rvdata2")?)?
+        write_base.process_map("Map001.rvdata2", &content_for(data, "Map001.rvdata2")?)?
     {
         println!("Map001.rvdata2 rewritten ({len} bytes)", len = rewritten.len());
     }
@@ -60,17 +59,17 @@ fn map_example() -> Result<(), Error> {
     Ok(())
 }
 
-fn content_for(filename: &str) -> Result<Vec<u8>, Error> {
-    let path = format!("C:/Game/Data/{filename}");
-    read(&path).map_err(|e| Error::Io(path.into(), e))
+fn content_for(data: &Path, filename: &str) -> Result<Vec<u8>, Error> {
+    let path = data.join(filename);
+    read(&path).map_err(|e| Error::Io(path, e))
 }
 
 /// `Actors`/`Armors`/`Classes`/`CommonEvents`/`Enemies`/`Items`/`Skills`/
 /// `States`/`Troops`/`Weapons` - one call per file, no `begin`/`finish` pair.
-fn other_example() -> Result<(), Error> {
+fn other_example(data: &Path) -> Result<(), Error> {
     let mut base = Base::new(Mode::read(), EngineType::VXAce);
 
-    let content = content_for("Actors.rvdata2")?;
+    let content = content_for(data, "Actors.rvdata2")?;
     if let Some(ProcessedData::TranslationData(actors_txt)) = base.process_other("Actors.rvdata2", &content, None)? {
         println!("actors.txt ({len} bytes)", len = actors_txt.len());
     }
@@ -80,9 +79,9 @@ fn other_example() -> Result<(), Error> {
 
 /// `System.*` - vocabulary, currency unit, equip/armor type labels and (on
 /// read, unless overridden with `set_game_title`) the game's title.
-fn system_example() -> Result<(), Error> {
+fn system_example(data: &Path) -> Result<(), Error> {
     let mut base = Base::new(Mode::read(), EngineType::VXAce);
-    let content = content_for("System.rvdata2")?;
+    let content = content_for(data, "System.rvdata2")?;
 
     if let Some(ProcessedData::TranslationData(system_txt)) = base.process_system(&content, None)? {
         println!("system.txt ({len} bytes)", len = system_txt.len());
@@ -95,9 +94,9 @@ fn system_example() -> Result<(), Error> {
 /// translatable string literals out of it (or, standalone, `decode_scripts`/
 /// `encode_scripts` convert the whole file to/from `Scripts` for other uses,
 /// e.g. `json::generate`'s `.rb` dump).
-fn scripts_example() -> Result<(), Error> {
+fn scripts_example(data: &Path) -> Result<(), Error> {
     let mut base = Base::new(Mode::read(), EngineType::VXAce);
-    let content = content_for("Scripts.rvdata2")?;
+    let content = content_for(data, "Scripts.rvdata2")?;
 
     if let Some(ProcessedData::TranslationData(scripts_txt)) = base.process_scripts(&content, None)? {
         println!("scripts.txt ({len} bytes)", len = scripts_txt.len());
@@ -109,9 +108,9 @@ fn scripts_example() -> Result<(), Error> {
 /// `js/plugins.js` - a `var $plugins = [...]` assignment. Only string values
 /// under keys the built-in denylist doesn't recognise as non-translatable
 /// (ids, file paths, ...) are extracted.
-fn plugins_example() -> Result<(), Error> {
+fn plugins_example(path: &Path) -> Result<(), Error> {
     let mut base = Base::new(Mode::read(), EngineType::MVMZ);
-    let content = read("C:/Game/www/js/plugins.js").map_err(|e| Error::Io("plugins.js".into(), e))?;
+    let content = read(path).map_err(|e| Error::Io(path.into(), e))?;
 
     if let Some(ProcessedData::TranslationData(plugins_txt)) = base.process_plugins(&content, None)? {
         println!("plugins.txt ({len} bytes)", len = plugins_txt.len());
