@@ -121,6 +121,7 @@ pub trait HashMapExt {
 
 #[cfg(any(feature = "gxhash", fuzzing))]
 // Only the default-hasher map has these constructors, so the impl stays on it.
+#[allow(clippy::implicit_hasher)]
 impl<K, V> HashMapExt for HashMap<K, V> {
     fn new() -> Self {
         Self::default()
@@ -142,6 +143,7 @@ pub trait HashSetExt {
 
 #[cfg(any(feature = "gxhash", fuzzing))]
 // Only the default-hasher set has these constructors, so the impl stays on it.
+#[allow(clippy::implicit_hasher)]
 impl<K> HashSetExt for HashSet<K> {
     fn new() -> Self {
         Self::default()

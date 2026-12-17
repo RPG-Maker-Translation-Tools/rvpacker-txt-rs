@@ -211,10 +211,7 @@ pub fn latinize_string(string: &str) -> Cow<'_, str> {
         s.push_str(replacement);
     }
 
-    match result {
-        Some(s) => Cow::Owned(s),
-        None => Cow::Borrowed(string),
-    }
+    result.map_or(Cow::Borrowed(string), Cow::Owned)
 }
 
 /// Outcome of splitting one `source{SEP}translation` line from a translation file.

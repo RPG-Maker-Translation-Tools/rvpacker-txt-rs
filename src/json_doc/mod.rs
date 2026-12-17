@@ -308,6 +308,7 @@ impl Parser<'_> {
     }
 
     /// Iterative rather than recursive, so deeply nested input can't overflow the stack.
+    #[allow(clippy::type_complexity)]
     fn parse(mut self) -> Result<(Vec<Node>, Vec<NodeId>, Vec<String>, NodeId), serde_json::Error> {
         let mut finished: Option<NodeId> = None;
 

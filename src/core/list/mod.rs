@@ -277,7 +277,8 @@ impl<'b> Walker<'b> {
             let code = list
                 .at(item_idx)
                 .and_then(|mut item| item.member(self.labels.code)?.as_int())
-                .map_or(Code::Bad, |code| Code::from(code as u16));
+                .and_then(|code| u32::try_from(code).ok())
+                .map_or(Code::Bad, Code::from);
 
             // Outside XP, 101 only opens a message box. On MZ it also holds the speaker's name.
             let code = if code.is_dialogue_start() && !self.engine_type.is_xp() {

@@ -38,11 +38,13 @@ use marshal_rs::{
 /// or a Marshal `Arena` (everything older). Cheap to build (see the module
 /// docs), and dumped back with [`RpgmData::into_bytes`].
 // One value per file, so the size gap doesn't matter.
+#[allow(clippy::large_enum_variant)]
 pub enum RpgmData {
     Json(JsonDoc),
     Marshal(Arena<'static>),
 }
 
+#[allow(clippy::option_if_let_else)]
 pub fn load_marshal(bytes: &[u8], version: Option<marshal_rs::RubyVersion>) -> Result<Arena<'_>, ReadError> {
     match version {
         Some(version) => marshal_load_as(bytes, version),
@@ -137,10 +139,7 @@ fn marshal_text_kind<'r>(arena: &'r Arena<'static>, id: ValueId) -> TextKind<'r>
     match v.kind() {
         Kind::Str | Kind::Bytes => {
             let bytes = v.as_bytes().unwrap_or_default();
-            match core::str::from_utf8(bytes) {
-                Ok(s) => TextKind::String(s),
-                Err(_) => TextKind::Bytes(bytes),
-            }
+            core::str::from_utf8(bytes).map_or(TextKind::Bytes(bytes), TextKind::String)
         }
         _ => TextKind::Other,
     }

@@ -60,7 +60,7 @@ pub(crate) type TranslationMap = IndexMapGx<Cow<'static, str>, TranslationEntry>
 ///
 /// 324, 320 - Some used in-game line. (**probably NEWER ENGINES ONLY!**)
 #[derive(Clone, Copy, EnumIs, FromPrimitive)]
-#[repr(u16)]
+#[repr(u32)]
 pub(crate) enum Code {
     Dialogue = 401,
     DialogueStart = 101,
@@ -72,7 +72,7 @@ pub(crate) enum Code {
     Misc2 = 324,
     Shop = 655,
     /// The speaker name of an MZ 101 command. Not a command code of its own.
-    Speaker = u16::MAX,
+    Speaker = u32::MAX,
     #[num_enum(default)]
     Bad = 0,
 }
@@ -353,6 +353,7 @@ impl RPGMFileType {
         )
     }
 
+    #[allow(clippy::match_same_arms)]
     pub(crate) const fn txt_filename(self) -> &'static str {
         match self {
             Self::Invalid => "invalid.txt",
@@ -986,6 +987,7 @@ impl FromStr for FileFlags {
     /// [`RPGMFileType::Rm2k*`](RPGMFileType) variant instead), and RM2K files
     /// don't reach [`RPGMFileType::from_str`]'s first-three-bytes filename
     /// matching, since `RPG_RT.ldb` bundles every kind into one file.
+    #[allow(clippy::match_same_arms)]
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         if s.eq_ignore_ascii_case("database") {
             return Ok(Self::Database);

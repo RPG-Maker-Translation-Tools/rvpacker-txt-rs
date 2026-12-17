@@ -482,6 +482,7 @@ fn an_untranslated_database_write_leaves_previous_output_alone() {
 }
 
 #[test]
+#[allow(clippy::default_trait_access)]
 fn a_database_with_a_cut_off_chunk_can_be_exported_but_not_rebuilt() {
     use rm2k::{field::LcfStruct, rpg::Database};
 
@@ -522,6 +523,7 @@ fn a_database_with_a_cut_off_chunk_can_be_exported_but_not_rebuilt() {
 }
 
 #[test]
+#[allow(clippy::default_trait_access)]
 fn rpg_maker_2003_battle_command_names_round_trip() {
     use rm2k::{
         field::LcfStruct,
@@ -684,6 +686,7 @@ fn an_rm2k_purge_drops_untranslated_rows_and_remembers_them() {
 }
 
 /// The fixture's second map reduced to one event holding a single page with `commands`.
+#[allow(clippy::default_trait_access)]
 fn map_with(commands: &[(i32, &[u8])]) -> Vec<u8> {
     let bytes = read(source_dir().join("Map0002.lmu")).unwrap();
     let loaded = rm2k::file::load_map(&bytes).unwrap();
@@ -841,9 +844,8 @@ fn undecodable_tree_map_name_names_rpg_rt_lmt() {
     let map = map_with(&[(Code::SHOW_MESSAGE.0, b"Hello")]);
     let mut base = Base::new(Mode::read(), EngineType::RM2K);
     base.begin_rm2k_maps(None).unwrap();
-    let err = match base.process_rm2k_map("Map0002.lmu", &map, &tree.value) {
-        Ok(_) => panic!("expected Error::InFile for RPG_RT.lmt, got Ok"),
-        Err(err) => err,
+    let Err(err) = base.process_rm2k_map("Map0002.lmu", &map, &tree.value) else {
+        panic!("expected Error::InFile for RPG_RT.lmt, got Ok");
     };
 
     assert!(
@@ -853,6 +855,8 @@ fn undecodable_tree_map_name_names_rpg_rt_lmt() {
 }
 
 #[test]
+#[allow(clippy::option_if_let_else)]
+#[allow(clippy::default_trait_access)]
 fn processor_handles_rm2k_2000_database_without_battle_commands() {
     let root = workspace("rm2k_2000_db");
     let (source, translation, output) = (root.join("source"), root.join("translation"), root.join("output"));

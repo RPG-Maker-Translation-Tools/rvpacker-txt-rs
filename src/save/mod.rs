@@ -297,9 +297,7 @@ pub fn dump(json: &str) -> String {
     compress_units(&json.encode_utf16().collect::<Vec<_>>())
 }
 
-
 // Summary
-
 
 /// One actor, as stored in the save. `name` is empty when the save holds no name for it (RM2K stores a name only when
 /// the game changed it), so the caller falls back to the database.

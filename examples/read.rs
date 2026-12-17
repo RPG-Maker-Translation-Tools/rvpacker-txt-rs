@@ -2,6 +2,7 @@ use rvpacker_txt_rs_lib::{
     BaseFlags, DuplicateMode, EngineType, Error, FileFlags, HashMap, Mode, Processor, RPGMFileType,
 };
 
+#[allow(clippy::no_effect_underscore_binding)]
 fn main() -> Result<(), Error> {
     let mut args = std::env::args_os().skip(1);
     let (Some(engine), Some(source), Some(translations), encoding, None) =

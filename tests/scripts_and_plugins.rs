@@ -6,6 +6,7 @@ mod plugins {
     use serde_json::{Value, json};
 
     /// A `plugins.js` whose one plugin has the given parameters.
+    #[allow(clippy::needless_pass_by_value)]
     fn plugin(parameters: Value) -> String {
         format!("plugins = [{}]", json!({"name": "Demo", "parameters": parameters}))
     }

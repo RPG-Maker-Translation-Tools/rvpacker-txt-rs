@@ -238,6 +238,7 @@ struct Metadata {
 }
 
 // serde's serialize_with hands the field over as &Option<T>, so the reference has to stay.
+#[allow(clippy::ref_option)]
 fn serialize_sorted_hashes<S>(hashes: &Option<HashMap<String, u64>>, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: Serializer,
@@ -343,6 +344,7 @@ struct SharedArgs {
 }
 
 #[derive(Args, Debug)]
+#[allow(clippy::struct_excessive_bools)]
 struct ReadArgs {
     /// How to handle existing translation files.
     /// `default` - Leaves existing translation files alone, and writes only the missing ones.

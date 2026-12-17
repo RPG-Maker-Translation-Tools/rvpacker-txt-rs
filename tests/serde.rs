@@ -420,3 +420,10 @@ fn xlsx_export_rejects_text_it_would_corrupt() {
         assert_eq!(import_xlsx(&exported).unwrap(), text, "{text:?}");
     }
 }
+
+#[test]
+fn a_line_break_typed_into_a_cell_stays_in_its_row() {
+    let json = r#"[{"type":"translation","source":"Hello","translations":["line1\nline2"]}]"#;
+
+    assert_eq!(import_json(json).unwrap(), r"Hello<#>line1\#line2");
+}

@@ -17,6 +17,7 @@ mod audit_fixes {
     };
     const INFOS: &[u8] = br#"[null,{"id":1,"name":"Town","order":1}]"#;
 
+    #[allow(clippy::needless_pass_by_value)]
     fn text(data: ProcessedData) -> String {
         String::from_utf8(data.as_ref().to_vec()).unwrap()
     }
@@ -547,6 +548,7 @@ mod audit_regressions {
     };
     const INFOS: &[u8] = br#"[null,{"id":1,"name":"Town","order":1}]"#;
 
+    #[allow(clippy::needless_pass_by_value)]
     fn text(data: ProcessedData) -> String {
         String::from_utf8(data.as_ref().to_vec()).unwrap()
     }
@@ -1239,6 +1241,7 @@ mod map_hash_and_choice_audit {
         force: false,
     };
 
+    #[allow(clippy::needless_pass_by_value)]
     fn text(data: ProcessedData) -> String {
         String::from_utf8(data.as_ref().to_vec()).unwrap()
     }

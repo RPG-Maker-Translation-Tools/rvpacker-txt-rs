@@ -7,6 +7,7 @@ use std::{
     time::Instant,
 };
 
+#[allow(clippy::cast_precision_loss)]
 fn main() -> Result<(), Error> {
     let mut argv = args().skip(1).map(|arg| arg.parse::<usize>().unwrap());
     let maps = argv.next().unwrap_or(300);
@@ -85,6 +86,7 @@ fn report(label: &str, times: &mut [f64]) {
 }
 
 /// Writes the fixture and returns its size in bytes. Every 4th line repeats across maps so duplicate handling is exercised.
+#[allow(clippy::cast_precision_loss)]
 fn generate(data: &Path, maps: usize, events: usize, strings: usize) -> usize {
     let extra_maps = strings.div_ceil(1000);
     let mut total = 0;

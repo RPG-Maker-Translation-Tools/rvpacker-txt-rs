@@ -33,9 +33,9 @@ use quick_xml::{
 #[cfg(feature = "serde-xlsx")]
 use rust_xlsxwriter::{Format, Workbook};
 
-use crate::{get_comment_prefix, get_line_separator};
+use crate::{get_comment_prefix, get_line_break, get_line_separator};
 use serde::{Deserialize, Serialize};
-use std::error::Error;
+use std::{borrow::Cow, error::Error};
 
 #[cfg(any(feature = "serde-xlsx", feature = "serde-xml"))]
 use std::io::Cursor;
@@ -85,14 +85,24 @@ fn parse_entries(content: &str) -> Vec<Entry> {
     entries
 }
 
+/// `text` with each line break replaced by the break marker. A line break typed into a cell would otherwise split the
+/// row in the `.txt`. A lone `\r` is text, as `parse_entries` only splits on `\n`.
+fn one_line(text: &str) -> Cow<'_, str> {
+    if text.contains('\n') {
+        Cow::Owned(text.replace("\r\n", get_line_break()).replace('\n', get_line_break()))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 fn entries_to_content(entries: &[Entry]) -> String {
     let mut content = entries
         .iter()
         .map(|e| match e {
-            Entry::Comment { text } => text.clone(),
+            Entry::Comment { text } => one_line(text).into_owned(),
             Entry::Translation { source, translations } => {
-                let mut parts = vec![source.clone()];
-                parts.extend(translations.iter().cloned());
+                let mut parts = vec![one_line(source)];
+                parts.extend(translations.iter().map(|translation| one_line(translation)));
                 parts.join(get_line_separator())
             }
         })

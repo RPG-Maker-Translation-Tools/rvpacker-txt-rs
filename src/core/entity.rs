@@ -74,6 +74,7 @@ fn step<'v>(cursor: &'v mut Value<'_>, segment: PathSegment<'_>) -> Result<Value
     .ok_or_else(|| Error::InvalidPath(segment.to_string()))
 }
 
+#[allow(clippy::option_if_let_else)]
 fn leaf_to_string(
     leaf: &Value<'_>,
     read_encoding: Option<&'static encoding_rs::Encoding>,

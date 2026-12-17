@@ -116,7 +116,7 @@ fn decode_error(err: DecodeError<anyhow::Error>) -> anyhow::Error {
 /// Writes the entries of `reader` under `output_dir` and returns how many were skipped for an undecodable name.
 /// With `wanted` set, only the entries it names are written, and each one written is removed from it. `destination`
 /// names the directory an entry must stay inside, for the error.
-pub(crate) fn extract_entries<R: Read + Seek>(
+pub fn extract_entries<R: Read + Seek>(
     reader: &mut R,
     output_dir: &Path,
     encoding: &'static Encoding,
@@ -618,4 +618,4 @@ pub fn execute(command: &ArchiveCommand, input_dir: &Path, output_dir: Option<&P
 
 #[cfg(test)]
 #[path = "archive_tests.rs"]
-pub(crate) mod tests;
+pub mod tests;

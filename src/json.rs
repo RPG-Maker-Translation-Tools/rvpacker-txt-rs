@@ -216,12 +216,16 @@ pub fn generate_rm2k_save_file(file_content: &[u8]) -> Result<String, Error> {
 ///
 /// - [`Error::JsonParse`] - if parsing `file_content` JSON fails.
 pub fn write_rm2k_database_file(file_content: &str) -> Result<Vec<u8>, Error> {
+    write_database(file_content).map(|(bytes, _)| bytes)
+}
+
+/// [`write_rm2k_database_file`], also returning the build the database says it is, which the other files are written for.
+fn write_database(file_content: &str) -> Result<(Vec<u8>, Engine), Error> {
     let database = from_str::<Database<'static>>(without_bom(file_content))?;
     let engine = Engine::from_ldb_id(database.system.ldb_id);
 
-    Ok(rm2k_file::to_vec(|out| {
-        rm2k_file::save_database(&database, out, engine, SaveOpt::default(), b"")
-    }))
+    let bytes = rm2k_file::to_vec(|out| rm2k_file::save_database(&database, out, engine, SaveOpt::default(), b""));
+    Ok((bytes, engine))
 }
 
 /// Generates a JSON representation of an RPG Maker 2000/2003 `RPG_RT.lmt` map tree
@@ -672,11 +676,8 @@ pub fn write_rm2k<P: AsRef<Path>, Q: AsRef<Path>>(json_path: P, output_path: Q) 
 
     if ldb_json_path.exists() {
         let content = read_to_string(&ldb_json_path).map_err(|e| Error::Io(ldb_json_path, e))?;
-        let database = from_str::<Database<'static>>(without_bom(&content))
-            .map_err(|e| Error::from(e).in_file("RPG_RT.ldb.json"))?;
-        engine = Engine::from_ldb_id(database.system.ldb_id);
-
-        let bytes = rm2k_file::to_vec(|out| rm2k_file::save_database(&database, out, engine, SaveOpt::default(), b""));
+        let (bytes, database_engine) = write_database(&content).map_err(|e| e.in_file("RPG_RT.ldb.json"))?;
+        engine = database_engine;
 
         write_bytes("RPG_RT.ldb", bytes)?;
     }

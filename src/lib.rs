@@ -1,5 +1,4 @@
 #![doc = include_str!("../README.md")]
-#![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
 use std::{
     ptr,
@@ -98,18 +97,7 @@ fn is_valid_marker(marker: &str) -> bool {
 /// Panics if `sep` is empty or contains a line feed: every line would then split in the wrong place. Also panics if it
 /// equals the line break marker.
 pub fn set_line_separator(sep: &'static str) {
-    assert!(
-        is_valid_marker(sep),
-        "the line separator must be non-empty and on one line"
-    );
-    // Checked against the config being replaced, under the setters' lock.
-    update_config(|config| {
-        assert!(
-            sep != config.line_break,
-            "the line separator and the line break marker must differ"
-        );
-        config.line_separator = sep;
-    });
+    set_markers(sep, get_line_break(), get_comment_prefix());
 }
 
 /// Sets the marker that stands in for a line break in `.txt` files (default `\#`).
@@ -121,17 +109,7 @@ pub fn set_line_separator(sep: &'static str) {
 /// Panics if `brk` is empty or contains a line feed: it could not stand in for one. Also panics if it equals the line
 /// separator.
 pub fn set_line_break(brk: &'static str) {
-    assert!(
-        is_valid_marker(brk),
-        "the line break marker must be non-empty and on one line"
-    );
-    update_config(|config| {
-        assert!(
-            brk != config.line_separator,
-            "the line separator and the line break marker must differ"
-        );
-        config.line_break = brk;
-    });
+    set_markers(get_line_separator(), brk, get_comment_prefix());
 }
 
 /// Sets the prefix that starts comment lines in `.txt` files (default `<!>`). The metadata comments (`ID`, `NAME`, `ORDER`, and so on) are derived from it.
@@ -142,11 +120,7 @@ pub fn set_line_break(brk: &'static str) {
 ///
 /// Panics if `prefix` is empty or contains a line feed: every line would then read as a comment.
 pub fn set_comment_prefix(prefix: &'static str) {
-    assert!(
-        is_valid_marker(prefix),
-        "the comment prefix must be non-empty and on one line"
-    );
-    update_config(|config| *config = Config::new(config.line_separator, config.line_break, prefix));
+    set_markers(get_line_separator(), get_line_break(), prefix);
 }
 
 /// Sets all three translation-file markers atomically, so swapping `--line-separator` and `--line-break` never fails

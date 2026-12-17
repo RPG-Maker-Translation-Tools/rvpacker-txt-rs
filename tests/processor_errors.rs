@@ -159,6 +159,7 @@ fn failure_names(mut processor: Processor, engine: EngineType, source: &Path, tr
 }
 
 #[test]
+#[allow(clippy::default_trait_access)]
 fn every_unreadable_input_is_named() {
     let root = workspace("named");
     let rm2k = fixture("RM2K");

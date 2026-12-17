@@ -76,6 +76,7 @@ mod scenarios {
     use super::*;
 
     /// Every data file becomes a JSON document, and `Scripts` becomes Ruby.
+    #[allow(clippy::case_sensitive_file_extension_comparisons)]
     pub fn generate_covers_the_project(fixture: Fixture, tag: &str) {
         let workspace = workspace(tag);
         let json = workspace.join("json");
@@ -118,6 +119,7 @@ mod scenarios {
     /// 1.8 - wrote them plain, so a faithful reload of an XP or VX file does
     /// not reproduce the original bytes. Regenerating the JSON is what says
     /// whether anything was actually lost.
+    #[allow(clippy::case_sensitive_file_extension_comparisons)]
     pub fn round_trip_is_lossless(fixture: Fixture, tag: &str) {
         let workspace = workspace(tag);
         let json = workspace.join("json");

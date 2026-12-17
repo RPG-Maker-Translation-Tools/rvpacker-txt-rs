@@ -24,7 +24,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  NIGHTLY: nightly-2026-12-05
+  CC: clang
+  CXX: clang++
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+  RUSTFLAGS: -Ctarget-cpu=native
 
 defaults:
   run:
@@ -47,6 +50,7 @@ jobs:
         with:
           path: .
           persist-credentials: false
+      - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: ${{ env.NIGHTLY }}
@@ -79,9 +83,11 @@ jobs:
       # Pushes and pull requests get a 60-second smoke run; the twice-weekly schedule fuzzes for 3 hours per target.
       - name: Fuzz
         run: bash fuzz/fuzz.sh ${{ matrix.target }} ${{ inputs.seconds || 10800 }}
-      # Saved even when the run fails, so that a finding does not throw away the progress.
+      # Saved even when the run fails on schedule/dispatch/default branch, without churning cache quota on PRs.
       - name: Save the corpus
-        if: always()
+        if: >-
+          ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch)) }}
         uses: actions/cache/save@v6
         with:
           path: |

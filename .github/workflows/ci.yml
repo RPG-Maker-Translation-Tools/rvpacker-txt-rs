@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
   workflow_dispatch:
   schedule:
@@ -16,8 +16,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  NIGHTLY: nightly-2026-12-05
   CARGO_TERM_COLOR: always
+  CC: clang
+  CXX: clang++
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
 
 defaults:
   run:
@@ -26,10 +28,10 @@ defaults:
 jobs:
   lint:
     name: Formatting and clippy
-    timeout-minutes: 20
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     env:
-      RUSTFLAGS: -C target-feature=+aes,+sse2
+      RUSTFLAGS: -Ctarget-cpu=native
     steps:
       - &checkout-rvpacker
         uses: actions/checkout@v7
@@ -53,12 +55,12 @@ jobs:
           workspaces: .
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-      - run: cargo package --locked
+      - run: cargo package --locked -p rvpacker-txt-rs-lib
 
   test:
     name: Test (${{ matrix.os }}, ${{ matrix.features }})
-    timeout-minutes: 45
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -75,12 +77,12 @@ jobs:
           workspaces: .
       - run: cargo test --no-fail-fast --locked -p rvpacker-txt-rs-lib -p rvpacker-txt-rs ${{ matrix.features }}
         env:
-          RUSTFLAGS: ${{ matrix.features == '--all-features' && '-C target-feature=+aes,+sse2' || '' }}
+          RUSTFLAGS: ${{ matrix.features == '--all-features' && '-Ctarget-cpu=native' || '' }}
 
   features:
     name: Feature builds (${{ matrix.features }})
-    timeout-minutes: 30
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -104,13 +106,15 @@ jobs:
   miri:
     name: Miri
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       # Isolation: the fixture tests read game files from the source tree. Tree Borrows: Stacked Borrows rejects
       # crossbeam-epoch, which rayon uses. Leaks: `update_config` leaks replaced configs on purpose.
       MIRIFLAGS: -Zmiri-disable-isolation -Zmiri-tree-borrows -Zmiri-ignore-leaks
+      CARGO_PROFILE_DEV_PANIC: unwind
     steps:
       - *checkout-rvpacker
+      - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: ${{ env.NIGHTLY }}
@@ -129,10 +133,11 @@ jobs:
 
   asan:
     name: AddressSanitizer
-    timeout-minutes: 60
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - *checkout-rvpacker
+      - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: ${{ env.NIGHTLY }}
@@ -141,26 +146,27 @@ jobs:
         with:
           workspaces: .
       # Without a symbolizer, LSan reports frames as bare offsets, so the `update_config` suppression can't match.
-      - name: Install llvm-symbolizer
+      - name: Install clang and llvm-symbolizer
         run: |
           sudo apt-get update
-          sudo apt-get install -y llvm
+          sudo apt-get install -y clang llvm
           echo "ASAN_SYMBOLIZER_PATH=$(ls /usr/lib/llvm-*/bin/llvm-symbolizer | sort -V | tail -n1)" >> "$GITHUB_ENV"
       # `-Zbuild-std` needs an explicit `--target`.
       - name: Test under AddressSanitizer
         env:
-          # Setting RUSTFLAGS replaces the `.cargo/config.toml` flags, so gxhash's aes/sse2 requirement is repeated here.
-          RUSTFLAGS: -Zsanitizer=address -C target-feature=+aes,+sse2
+          RUSTFLAGS: -Zsanitizer=address -Ctarget-cpu=native
+          CARGO_PROFILE_DEV_PANIC: unwind
           # `update_config` leaks replaced configs on purpose; see the suppression file.
           LSAN_OPTIONS: suppressions=.github/lsan.supp
         run: cargo test --no-fail-fast -Zbuild-std --locked --target x86_64-unknown-linux-gnu --all-features --tests
 
   tsan:
     name: ThreadSanitizer (parallel processing)
-    timeout-minutes: 60
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - *checkout-rvpacker
+      - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: ${{ env.NIGHTLY }}
@@ -172,15 +178,15 @@ jobs:
       - name: Test under ThreadSanitizer
         env:
           # Setting RUSTFLAGS replaces the `.cargo/config.toml` flags, so gxhash's aes/sse2 requirement is repeated here.
-          RUSTFLAGS: -Zsanitizer=thread -C target-feature=+aes,+sse2
+          RUSTFLAGS: -Zsanitizer=thread -Ctarget-cpu=native
         run: cargo test --no-fail-fast -Zbuild-std --locked --target x86_64-unknown-linux-gnu --all-features --test processor_errors threads
 
   msrv:
     name: MSRV (1.89)
-    timeout-minutes: 30
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
-      RUSTFLAGS: -C target-feature=+aes,+sse2
+      RUSTFLAGS: -Ctarget-cpu=native
     steps:
       - *checkout-rvpacker
       - uses: dtolnay/rust-toolchain@v1
@@ -190,6 +196,7 @@ jobs:
         with:
           workspaces: .
       - run: cargo check --locked --all-features --all-targets
+      - run: cargo check --locked --no-default-features --all-targets
 
   # The 60-second smoke run, which also replays fuzz/seeds as regressions. The long runs are fuzz.yml's own schedule.
   fuzz:
@@ -200,8 +207,10 @@ jobs:
 
   cli-dist:
     name: CLI (${{ matrix.target }})
-    timeout-minutes: 45
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && startsWith(github.event.head_commit.message, 'Release v')
+    needs: lint
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     env:
       CARGO_ABOUT_TAG: '0.9.3'
       UPX_VERSION: '5.0.2'
@@ -302,13 +311,14 @@ jobs:
   docs:
     name: Rustdoc (${{ matrix.features || 'default' }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         features: ["", "--all-features", "--no-default-features --features serde-csv", "--no-default-features --features serde-xml", "--no-default-features --features serde-xlsx", "--no-default-features --features serde-yaml"]
     env:
       RUSTDOCFLAGS: -D warnings
-      RUSTFLAGS: -C target-feature=+aes,+sse2
+      RUSTFLAGS: -Ctarget-cpu=native
     steps:
       - *checkout-rvpacker
       - uses: dtolnay/rust-toolchain@v1
@@ -324,7 +334,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      RUSTFLAGS: -C target-feature=+aes,+sse2
+      RUSTFLAGS: -Ctarget-cpu=native
     steps:
       - *checkout-rvpacker
       - uses: dtolnay/rust-toolchain@v1

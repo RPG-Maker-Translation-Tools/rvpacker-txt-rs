@@ -6,7 +6,6 @@
 
 ### Changed
 
-- The CLI rejects changes to saved markers or duplicate mode unless you rebuild with `read -r force`.
 - Append accepts a missing `.rvpacker-ignore`.
 - Append skips loading unchanged database translations.
 - RM2K writes now save translated game titles in `output/RPG_RT.ini`.
@@ -17,6 +16,10 @@
 - Wolf RPG map discovery skips directory symlinks.
 - JSON of deeply nested RPG Maker data and saves can be written back instead of failing with `recursion limit exceeded`.
 - XLSX export returns an error for text it would corrupt (`_xHHHH` followed by a control character).
+
+### CLI
+
+- Rejects changes to saved markers or duplicate mode unless you rebuild with `read -r force`.
 
 ## 20.0.0
 

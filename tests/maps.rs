@@ -991,6 +991,7 @@ mod skipped {
     }
 
     #[test]
+    #[allow(clippy::case_sensitive_file_extension_comparisons)]
     fn rm2k_maps_skipped_through_skip_events_behave_like_skip_maps() {
         let (maps, written) = rm2k_lifecycle(false);
         let (events, written_through_events) = rm2k_lifecycle(true);

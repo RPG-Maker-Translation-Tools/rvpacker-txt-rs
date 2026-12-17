@@ -275,8 +275,7 @@ impl Base {
                     let mut game = GameDat::parse(&mut decoded.cursor(), decoded.was_encrypted()).map_err(in_file)?;
                     self.set_wolf_encoding(game.is_utf8, encodings)?;
 
-                    let strings = [Some(&mut game.title)]
-                        .into_iter()
+                    let strings = std::iter::once(Some(&mut game.title))
                         .chain([
                             game.title_plus.as_mut(),
                             game.start_up_msg.as_mut(),
@@ -308,6 +307,7 @@ impl Base {
 
     /// The id of each map, by its lowercased path. Map files have none of their own: the game knows a map by its row
     /// in the first type of the system database, which names the file.
+    #[allow(clippy::case_sensitive_file_extension_comparisons)]
     fn wolf_map_ids(
         &mut self,
         database: &[WolfSource],

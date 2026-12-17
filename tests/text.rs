@@ -591,7 +591,8 @@ mod translation_sections {
 
         for mode in [APPEND, Mode::Purge] {
             let mut base = Base::new(mode, EngineType::MVMZ);
-            base.skip_events.insert(RPGMFileType::Items, [1].into_iter().collect());
+            base.skip_events
+                .insert(RPGMFileType::Items, std::iter::once(1).collect());
 
             let output = text(
                 &base
@@ -621,7 +622,8 @@ mod translation_sections {
         for duplicates in [DuplicateMode::Allow, DuplicateMode::Remove] {
             let mut base = Base::new(Mode::read(), EngineType::MVMZ);
             base.duplicate_mode = duplicates;
-            base.skip_events.insert(RPGMFileType::Items, [1].into_iter().collect());
+            base.skip_events
+                .insert(RPGMFileType::Items, std::iter::once(1).collect());
 
             let output = text(
                 &base
@@ -671,7 +673,8 @@ mod translation_sections {
         let game = r#"[null,{"id":1,"name":"","description":"A"},{"id":2,"name":"","description":"B"}]"#;
 
         let mut base = Base::new(Mode::Write, EngineType::MVMZ);
-        base.skip_events.insert(RPGMFileType::Items, [1].into_iter().collect());
+        base.skip_events
+            .insert(RPGMFileType::Items, std::iter::once(1).collect());
 
         let written = text(
             &base

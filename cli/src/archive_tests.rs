@@ -2,7 +2,7 @@ use super::*;
 
 /// Test-only entry with its content in memory, for archives the real packer would not write.
 #[derive(Clone)]
-pub(crate) struct MemEntry {
+pub struct MemEntry {
     pub(crate) path: Vec<u8>,
     pub(crate) data: Vec<u8>,
 }
@@ -22,7 +22,7 @@ impl EntrySource for MemEntry {
 }
 
 /// Writes an archive at `path` holding `entries` (raw name bytes, content), without any name checks.
-pub(crate) fn write_test_archive(path: &Path, entries: &[(&[u8], &[u8])], engine: Engine) {
+pub fn write_test_archive(path: &Path, entries: &[(&[u8], &[u8])], engine: Engine) {
     let files: Vec<MemEntry> = entries
         .iter()
         .map(|&(name, data)| MemEntry {
@@ -36,7 +36,7 @@ pub(crate) fn write_test_archive(path: &Path, entries: &[(&[u8], &[u8])], engine
 }
 
 /// Relative paths of every file under `root`, with `/` separators, sorted.
-pub(crate) fn files_under(root: &Path) -> Vec<String> {
+pub fn files_under(root: &Path) -> Vec<String> {
     let mut found: Vec<String> = WalkDir::new(root)
         .into_iter()
         .flatten()
@@ -842,12 +842,15 @@ fn extract_entries_maps_archive_and_io_decode_errors() {
     let err = extract_entries(&mut bad, dir.path(), UTF_8, None, "output directory", None).unwrap_err();
     assert!(err.downcast_ref::<rpgmad_lib::ExtractError>().is_some(), "{err:#}");
 
+    #[allow(clippy::items_after_statements)]
     struct FailingReader;
+    #[allow(clippy::items_after_statements)]
     impl Read for FailingReader {
         fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
             Err(io::Error::new(io::ErrorKind::BrokenPipe, "stream broke"))
         }
     }
+    #[allow(clippy::items_after_statements)]
     impl Seek for FailingReader {
         fn seek(&mut self, _pos: io::SeekFrom) -> io::Result<u64> {
             Ok(0)
@@ -932,7 +935,9 @@ fn source_reader_detects_size_changes_and_names_read_errors() {
     assert_eq!(err.kind(), io::ErrorKind::Other, "{err}");
     assert!(err.to_string().contains("Data/Actors.rvdata2"), "{err}");
 
+    #[allow(clippy::items_after_statements)]
     struct FailingStream;
+    #[allow(clippy::items_after_statements)]
     impl Read for FailingStream {
         fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
             Err(io::Error::new(io::ErrorKind::BrokenPipe, "disk read failed"))

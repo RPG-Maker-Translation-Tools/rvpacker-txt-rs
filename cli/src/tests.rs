@@ -129,6 +129,7 @@ fn skip_event_kinds_resolves_names_and_rejects_unknown_ones() {
     assert!(err.to_string().contains("bogus"), "{err}");
 }
 
+#[allow(clippy::needless_pass_by_value)]
 fn is_variant(result: Result<RPGMFileType, String>, expected: RPGMFileType) -> bool {
     matches!(result, Ok(file) if std::mem::discriminant(&file) == std::mem::discriminant(&expected))
 }

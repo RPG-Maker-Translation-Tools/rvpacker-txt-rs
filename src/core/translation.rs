@@ -1368,8 +1368,8 @@ impl Base {
         &mut self,
         output: &mut Vec<u8>,
         allow_dup: bool,
-        leftover_keys: &mut HashMap<u32, Vec<Cow<'static, str>>>,
-        accumulated_map: &mut indexmap::IndexMap<Cow<'static, str>, (u32, TranslationEntry), FastBuildHasher>,
+        leftover_keys: &mut DedupLeftoverKeys,
+        accumulated_map: &mut DedupAccumulatedMap,
     ) {
         let translation = &self.translation;
         let mut ids: Vec<u32> = translation

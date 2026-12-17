@@ -291,18 +291,12 @@ impl Processor {
             self.update_extraction_context(&base, engine_type, ignore_hash);
         }
 
-        if engine_type == EngineType::RM2K {
-            self.process_rm2k(&mut base, source_path, translation_path, output_path, &ignore_state)?;
-
-            if flags.contains(BaseFlags::CreateIgnore) {
-                ignore_state.finish(&base, &ignore_file_path)?;
+        if matches!(engine_type, EngineType::RM2K | EngineType::Wolf) {
+            if engine_type == EngineType::RM2K {
+                self.process_rm2k(&mut base, source_path, translation_path, output_path, &ignore_state)?;
+            } else {
+                self.process_wolf(&mut base, source_path, translation_path, output_path, &ignore_state)?;
             }
-
-            return Ok(());
-        }
-
-        if engine_type == EngineType::Wolf {
-            self.process_wolf(&mut base, source_path, translation_path, output_path, &ignore_state)?;
 
             if flags.contains(BaseFlags::CreateIgnore) {
                 ignore_state.finish(&base, &ignore_file_path)?;
@@ -481,11 +475,8 @@ impl Processor {
 
         let mapinfos_path = find_ignoring_case(run.source_path, &format!("MapInfos.{}", run.extension));
         let mapinfos = read(&mapinfos_path).map_err(|e| Error::Io(mapinfos_path, e))?;
-        let mode = map_cache_mode(&mut self.hashes, self.duplicate_mode, mode, &mapinfos);
-
         let maps = map_paths(filter_maps(entries.iter(), run.extension))?;
-        let same_count = record_map_count(&mut self.hashes, mode, maps.len());
-        let Some(mode) = shared_map_cache_mode(&mut self.hashes, self.duplicate_mode, mode, &maps, same_count)? else {
+        let Some((mode, same_count)) = self.begin_map_run(mode, &mapinfos, &maps)? else {
             return Ok(());
         };
 
@@ -578,19 +569,53 @@ impl Processor {
             finish_chunk,
         )?;
 
-        if !(mode.is_write() || mode.is_append_default() && same_count && all_skipped) {
-            if mode.is_read() && !self.duplicate_mode.is_remove() {
-                prune_removed_map_hashes(&mut self.hashes, &maps);
-            }
-            let contents = match base.finish_maps() {
-                ProcessedData::TranslationData(t) => t,
-                ProcessedData::RPGMData(_) => unreachable!(),
-            };
+        self.end_map_run(
+            base,
+            (mode, same_count && all_skipped),
+            &maps,
+            &translation_file_path,
+            run.ignore_state,
+            Base::finish_maps,
+        )
+    }
 
-            save_translation(base, &translation_file_path, contents, run.ignore_state)?;
+    /// The start of a run over a map set: how the maps are read given what the hashes say changed, and whether their
+    /// count is the same as on the last read. [`None`] when no map changed, so nothing needs reading.
+    /// `catalog` is the file listing the maps (`MapInfos`, `RPG_RT.lmt`).
+    fn begin_map_run(&mut self, mode: Mode, catalog: &[u8], maps: &[PathBuf]) -> Result<Option<(Mode, bool)>, Error> {
+        let mode = map_cache_mode(&mut self.hashes, self.duplicate_mode, mode, catalog);
+        let same_count = record_map_count(&mut self.hashes, mode, maps.len());
+
+        Ok(
+            shared_map_cache_mode(&mut self.hashes, self.duplicate_mode, mode, maps, same_count)?
+                .map(|mode| (mode, same_count)),
+        )
+    }
+
+    /// The end of a run over a map set: unless writing, or an append that found every map unchanged (`unchanged`),
+    /// saves the translation file `finish` builds.
+    fn end_map_run(
+        &mut self,
+        base: &mut Base,
+        (mode, unchanged): (Mode, bool),
+        maps: &[PathBuf],
+        translation_file_path: &Path,
+        ignore_state: &IgnoreWriteState,
+        finish: impl FnOnce(&mut Base) -> ProcessedData,
+    ) -> Result<(), Error> {
+        if mode.is_write() || mode.is_append_default() && unchanged {
+            return Ok(());
         }
 
-        Ok(())
+        if mode.is_read() && !self.duplicate_mode.is_remove() {
+            prune_removed_map_hashes(&mut self.hashes, maps);
+        }
+
+        let ProcessedData::TranslationData(contents) = finish(base) else {
+            unreachable!("a map run finishes with translation data")
+        };
+
+        save_translation(base, translation_file_path, contents, ignore_state)
     }
 
     /// Processes the one-file-per-entity data files (`Actors`, `Items`, ...) selected by the file flags.
@@ -908,11 +933,8 @@ impl Processor {
         let entries = dir_entries(source_path)?;
         let lmt_path = find_ignoring_case(source_path, "RPG_RT.lmt");
         let lmt_content = read(&lmt_path).map_err(|e| Error::Io(lmt_path, e))?;
-        let mode = map_cache_mode(&mut self.hashes, self.duplicate_mode, base.mode, &lmt_content);
-
         let maps = map_paths(filter_rm2k_maps(entries.iter()))?;
-        let same_count = record_map_count(&mut self.hashes, mode, maps.len());
-        let Some(mode) = shared_map_cache_mode(&mut self.hashes, self.duplicate_mode, mode, &maps, same_count)? else {
+        let Some((mode, same_count)) = self.begin_map_run(base.mode, &lmt_content, &maps)? else {
             return Ok(());
         };
 
@@ -999,19 +1021,14 @@ impl Processor {
             finish_chunk,
         )?;
 
-        if !(mode.is_write() || mode.is_append_default() && same_count && all_skipped) {
-            if mode.is_read() && !self.duplicate_mode.is_remove() {
-                prune_removed_map_hashes(&mut self.hashes, &maps);
-            }
-            let contents = match base.finish_rm2k_maps() {
-                ProcessedData::TranslationData(t) => t,
-                ProcessedData::RPGMData(_) => unreachable!(),
-            };
-
-            save_translation(base, &translation_file_path, contents, ignore_state)?;
-        }
-
-        Ok(())
+        self.end_map_run(
+            base,
+            (mode, same_count && all_skipped),
+            &maps,
+            &translation_file_path,
+            ignore_state,
+            Base::finish_rm2k_maps,
+        )
     }
 
     /// Processes the sections of `RPG_RT.ldb` that the file flags select, each with a translation file of its own, and

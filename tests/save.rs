@@ -255,6 +255,7 @@ fn a_damaged_mvmz_payload_is_invalid() {
 
 #[test]
 #[cfg_attr(miri, ignore = "hundreds of thousands of bytes or more take Miri hours")]
+#[allow(clippy::similar_names)]
 fn mz_save_rejects_decompressed_payload_exceeding_limit() {
     use std::io::Write;
 

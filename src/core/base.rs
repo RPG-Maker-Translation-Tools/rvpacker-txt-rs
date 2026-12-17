@@ -473,26 +473,18 @@ impl Base {
     /// Encodes `text` back into bytes using the codepage set through
     /// [`Base::set_write_encoding`], or plain UTF-8 if none was set.
     pub(super) fn encode_text(&self, text: &str) -> Vec<u8> {
-        match self.write_encoding {
-            Some(encoding) => {
-                let (bytes, _, unmappable) = encoding.encode(text);
-
-                // Recorded like a decode error: this is called where an error can't be returned, and the file
-                // fails once it is done, before anything of it is written.
-                if unmappable {
-                    DECODE_ERROR.with_borrow_mut(|slot| {
-                        slot.get_or_insert_with(|| Error::UnmappableText {
-                            encoding: encoding.name(),
-                            text: text.chars().take(64).collect(),
-                            file: String::new(),
-                        });
-                    });
-                }
-
-                bytes.into_owned()
-            }
-            None => text.as_bytes().to_vec(),
-        }
+        Self::encode_bytes_with(text, self.write_encoding).unwrap_or_else(|error| {
+            // Recorded like a decode error: this is called where an error can't be returned, and the file
+            // fails once it is done, before anything of it is written. The setter rejects encodings that can't
+            // be written, so `error` is `UnmappableText` and the lossy bytes below are never written.
+            DECODE_ERROR.with_borrow_mut(|slot| {
+                slot.get_or_insert(error);
+            });
+            self.write_encoding.map_or_else(
+                || text.as_bytes().to_vec(),
+                |encoding| encoding.encode(text).0.into_owned(),
+            )
+        })
     }
 
     /// Clears all the underlying collections, and makes this base ready to be used in the next base.

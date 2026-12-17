@@ -975,6 +975,7 @@ dependencies = [
  "encoding_rs",
  "rm2k-lib",
  "rvpacker-txt-rs-lib",
+ "serde_json",
 ]
 
 [[package]]
