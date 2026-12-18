@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      RUSTFLAGS: -Ctarget-cpu=native
+      RUSTFLAGS: -Ctarget-cpu=x86-64-v3 -Ctarget-feature=+aes
     steps:
       - &checkout-rvpacker
         uses: actions/checkout@v7
@@ -78,9 +78,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
       - run: cargo test --no-fail-fast --locked -p rvpacker-txt-rs-lib -p rvpacker-txt-rs ${{ matrix.features }}
         env:
-          RUSTFLAGS: ${{ matrix.features == '--all-features' && '-Ctarget-cpu=native' || '' }}
+          RUSTFLAGS: ${{ matrix.features == '--all-features' && '-Ctarget-cpu=x86-64-v3 -Ctarget-feature=+aes' || '' }}
 
   features:
     name: Feature builds (${{ matrix.features }})
@@ -157,7 +159,7 @@ jobs:
       # `-Zbuild-std` needs an explicit `--target`.
       - name: Test under AddressSanitizer
         env:
-          RUSTFLAGS: -Zsanitizer=address -Ctarget-cpu=native
+          RUSTFLAGS: -Zsanitizer=address -Ctarget-cpu=x86-64-v3 -Ctarget-feature=+aes
           CARGO_PROFILE_DEV_PANIC: unwind
           # `update_config` leaks replaced configs on purpose; see the suppression file.
           LSAN_OPTIONS: suppressions=.github/lsan.supp
@@ -180,8 +182,8 @@ jobs:
       # Processing fans out over rayon's pool, and this test runs it on several pool sizes.
       - name: Test under ThreadSanitizer
         env:
-          # Setting RUSTFLAGS replaces the `.cargo/config.toml` flags, so gxhash's aes/sse2 requirement is repeated here.
-          RUSTFLAGS: -Zsanitizer=thread -Ctarget-cpu=native
+          # gxhash needs AES, which x86-64-v3 does not include, so `+aes` is set explicitly.
+          RUSTFLAGS: -Zsanitizer=thread -Ctarget-cpu=x86-64-v3 -Ctarget-feature=+aes
         run: cargo test --no-fail-fast -Zbuild-std --locked --target x86_64-unknown-linux-gnu --all-features --test processor_errors threads
 
   msrv:
@@ -189,7 +191,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      RUSTFLAGS: -Ctarget-cpu=native
+      RUSTFLAGS: -Ctarget-cpu=x86-64-v3 -Ctarget-feature=+aes
     steps:
       - *checkout-rvpacker
       - uses: dtolnay/rust-toolchain@v1
@@ -247,6 +249,8 @@ jobs:
         with:
           toolchain: '1.100.0'
       - uses: Swatinem/rust-cache@v2
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
       - name: Install Clang (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang-20 lld-20
@@ -323,6 +327,7 @@ jobs:
         features: ["", "--all-features", "--no-default-features --features serde-csv", "--no-default-features --features serde-xml", "--no-default-features --features serde-xlsx", "--no-default-features --features serde-yaml"]
     env:
       RUSTDOCFLAGS: -D warnings
+      RUSTFLAGS: -Ctarget-cpu=x86-64-v3 -Ctarget-feature=+aes
     steps:
       - *checkout-rvpacker
       - uses: dtolnay/rust-toolchain@v1
@@ -338,7 +343,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      RUSTFLAGS: -Ctarget-cpu=native
+      RUSTFLAGS: -Ctarget-cpu=x86-64-v3 -Ctarget-feature=+aes
     steps:
       - *checkout-rvpacker
       - uses: dtolnay/rust-toolchain@v1

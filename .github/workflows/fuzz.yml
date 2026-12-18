@@ -27,7 +27,7 @@ env:
   CC: clang
   CXX: clang++
   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
-  RUSTFLAGS: -Ctarget-cpu=native
+  RUSTFLAGS: -Ctarget-cpu=x86-64-v3 -Ctarget-feature=+aes
 
 defaults:
   run:
