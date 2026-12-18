@@ -80,6 +80,10 @@ jobs:
           workspaces: .
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
+      - name: Use the MSVC link.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$((Get-Command link.exe -CommandType Application | Select-Object -First 1).Source)" >> $env:GITHUB_ENV
       - run: cargo test --no-fail-fast --locked -p rvpacker-txt-rs-lib -p rvpacker-txt-rs ${{ matrix.features }}
         env:
           RUSTFLAGS: ${{ matrix.features == '--all-features' && '-Ctarget-cpu=x86-64-v3 -Ctarget-feature=+aes' || '' }}
@@ -111,7 +115,7 @@ jobs:
   miri:
     name: Miri
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       # Isolation: the fixture tests read game files from the source tree. Tree Borrows: Stacked Borrows rejects
       # crossbeam-epoch, which rayon uses. Leaks: `update_config` leaks replaced configs on purpose.
@@ -251,6 +255,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
+      - name: Use the MSVC link.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$((Get-Command link.exe -CommandType Application | Select-Object -First 1).Source)" >> $env:GITHUB_ENV
       - name: Install Clang (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang-20 lld-20
@@ -345,6 +353,12 @@ jobs:
     env:
       RUSTFLAGS: -Ctarget-cpu=x86-64-v3 -Ctarget-feature=+aes
     steps:
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Use the MSVC link.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$((Get-Command link.exe -CommandType Application | Select-Object -First 1).Source)" >> $env:GITHUB_ENV
       - *checkout-rvpacker
       - uses: dtolnay/rust-toolchain@v1
         with:
