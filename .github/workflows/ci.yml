@@ -60,6 +60,9 @@ jobs:
   test:
     name: Test (${{ matrix.os }}, ${{ matrix.features }})
     runs-on: ${{ matrix.os }}
+    env:
+      CC: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang' }}
+      CXX: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang++' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -210,10 +213,12 @@ jobs:
     if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && startsWith(github.event.head_commit.message, 'Release v')
     needs: lint
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
     env:
+      CC: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang' }}
+      CXX: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang++' }}
       CARGO_ABOUT_TAG: '0.9.3'
       UPX_VERSION: '5.0.2'
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -318,7 +323,6 @@ jobs:
         features: ["", "--all-features", "--no-default-features --features serde-csv", "--no-default-features --features serde-xml", "--no-default-features --features serde-xlsx", "--no-default-features --features serde-yaml"]
     env:
       RUSTDOCFLAGS: -D warnings
-      RUSTFLAGS: -Ctarget-cpu=native
     steps:
       - *checkout-rvpacker
       - uses: dtolnay/rust-toolchain@v1
