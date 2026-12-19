@@ -206,6 +206,7 @@ jobs:
           workspaces: .
       - run: cargo check --locked --all-features --all-targets
       - run: cargo check --locked --no-default-features --all-targets
+      - run: cargo check --locked -p rvpacker-txt-rs
 
   # The 60-second smoke run, which also replays fuzz/seeds as regressions. The long runs are fuzz.yml's own schedule.
   fuzz:

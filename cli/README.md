@@ -4,7 +4,7 @@ Extract RPG Maker text, edit it in plain files or a spreadsheet, and build trans
 
 [Download a release](https://github.com/RPG-Maker-Translation-Tools/rvpacker-txt-rs/releases) · [Rust library](../README.md) · [GUI editor](https://github.com/RPG-Maker-Translation-Tools/rpgmtranslate-qt) · [README на русском](README-ru.md)
 
-Release binaries require an [x86-64-v2](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels) CPU with AES-NI. You can also [build from source](#build-from-source).
+Extract `rvpacker-txt-rs-cli-x86_64-unknown-linux-gnu.tar.xz` on Linux or `rvpacker-txt-rs-cli-x86_64-pc-windows-msvc.7z` on Windows. Release binaries require an [x86-64-v2](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels) CPU with AES-NI. You can also [build from source](#build-from-source).
 
 Run `rvpacker-txt-rs --help` or `rvpacker-txt-rs <command> --help` for options. Use `-v` for more logging or `-q` for less.
 
