@@ -268,7 +268,23 @@ fn database_skip_is_accepted_on_rm2k() {
 }
 
 #[test]
-fn append_with_ignore_needs_an_ignore_file() {
+fn append_skips_loading_translation_for_unchanged_items() {
+    let root = TempDir::new().unwrap();
+    let game = mv_fixture(root.path());
+    fs::write(game.join("data/Items.json"), r#"[null,{"id":1,"name":"Potion"}]"#).unwrap();
+    let read = run(&cli(&game, &game, &["read"]));
+    assert!(read.status.success(), "{}", stderr(&read));
+
+    // Invalid UTF-8 would fail the run if append loaded the translation.
+    let items = game.join("translation/items.txt");
+    fs::write(&items, [0xff]).unwrap();
+    let append = run(&cli(&game, &game, &["read", "-r", "append"]));
+    assert!(append.status.success(), "{}", stderr(&append));
+    assert_eq!(fs::read(items).unwrap(), [0xff]);
+}
+
+#[test]
+fn append_with_ignore_accepts_a_missing_ignore_file() {
     let root = TempDir::new().unwrap();
     let www = mv_fixture(root.path());
     let out = root.path().join("out");
@@ -276,8 +292,7 @@ fn append_with_ignore_needs_an_ignore_file() {
 
     let append = run(&cli(&www, &out, &["read", "--mode", "append", "--ignore"]));
 
-    assert_handled_failure(&append);
-    assert!(stderr(&append).contains(".rvpacker-ignore"));
+    assert!(append.status.success(), "{}", stderr(&append));
 }
 
 #[test]
@@ -313,20 +328,18 @@ fn archive_decrypt_writes_beside_a_bare_file_name() {
 }
 
 #[test]
-fn archive_encrypt_over_a_directory_fails_and_leaves_no_temp_file() {
+fn archive_encrypt_over_a_directory_fails() {
     let root = TempDir::new().unwrap();
     let game = root.path().join("game");
     fs::create_dir_all(game.join("Data")).unwrap();
     fs::write(game.join("Data/Actors.rvdata2"), b"actors").unwrap();
     let out = root.path().join("out");
-    // The archive path is a directory, so the rename over it fails after the temp file is written.
     fs::create_dir_all(out.join("Game.rgss2a")).unwrap();
 
     // "Y" answers the overwrite prompt, which the existing directory triggers.
     let encrypt = run_with_stdin(&cli(&game, &out, &["archive", "encrypt", "--engine", "vx"]), "Y\n");
 
     assert_handled_failure(&encrypt);
-    assert!(!out.join("Game.rgss2a.tmp").exists());
     assert!(out.join("Game.rgss2a").is_dir());
 }
 
@@ -474,10 +487,6 @@ fn read_with_ignore_drops_the_listed_lines() {
 }
 
 #[test]
-#[allow(
-    clippy::assert_is_empty,
-    reason = "The assertion directly expresses the expected emptiness."
-)]
 fn probe_ini_title_prints_the_decoded_title_only() {
     let root = TempDir::new().unwrap();
     let game = root.path().join("game");
@@ -597,6 +606,77 @@ fn serde_respects_custom_markers_from_metadata() {
 }
 
 #[test]
+fn read_refuses_to_change_saved_format_without_rebuilding() {
+    let root = TempDir::new().unwrap();
+    let www = mv_fixture(root.path());
+    let metadata = www.join("translation/.rvpacker-metadata");
+    let read = run(&cli(&www, &www, &["read"]));
+    assert!(read.status.success(), "{}", stderr(&read));
+    let original = fs::read(&metadata).unwrap();
+
+    for args in [
+        &["read", "--line-separator", "|"][..],
+        &["read", "-r", "append", "--line-break", "BR"],
+        &["read", "-r", "force-append", "-S", "--comment-prefix", "//"],
+        &["read", "--duplicate-mode", "remove"],
+    ] {
+        let failed = run(&cli(&www, &www, args));
+        assert_handled_failure(&failed);
+        assert!(stderr(&failed).contains("-r force"), "{}", stderr(&failed));
+        assert_eq!(fs::read(&metadata).unwrap(), original);
+    }
+
+    let force = run(&cli(
+        &www,
+        &www,
+        &["read", "-r", "force", "-S", "--line-separator", "|"],
+    ));
+    assert!(force.status.success(), "{}", stderr(&force));
+    assert!(
+        fs::read_to_string(www.join("translation/system.txt"))
+            .unwrap()
+            .contains("G|")
+    );
+}
+
+#[test]
+fn read_force_append_does_not_prompt_for_overwrite_confirmation() {
+    let root = TempDir::new().unwrap();
+    let www = mv_fixture(root.path());
+    assert!(run(&cli(&www, &www, &["read"])).status.success());
+
+    let output = run(&cli(&www, &www, &["read", "-r", "force-append"]));
+    assert!(output.status.success(), "{}", stderr(&output));
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(!out.contains("WARNING! Force mode"), "{out}");
+}
+
+#[test]
+fn rm2k_write_replaces_only_the_encoded_ini_title() {
+    let root = TempDir::new().unwrap();
+    let game = rm2k_fixture(root.path(), "game");
+    let ini = game.join("RPG_RT.ini");
+    let source = b"[RPG_RT]\r\nGameTitle=Original\r\nOther=\xff\r\n";
+    fs::write(&ini, source).unwrap();
+    let read = run(&cli(
+        &game,
+        &game,
+        &["read", "--read-encoding", "utf-8", "--use-ini-title"],
+    ));
+    assert!(read.status.success(), "{}", stderr(&read));
+    let terms = game.join("translation/terms.txt");
+    let text = fs::read_to_string(&terms).unwrap();
+    fs::write(terms, text.replace("Original<#>", "Original<#>Caf\u{e9}")).unwrap();
+    let write = run(&cli(&game, &game, &["write", "--write-encoding", "windows-1252"]));
+    assert!(write.status.success(), "{}", stderr(&write));
+    assert_eq!(fs::read(ini).unwrap(), source);
+    assert_eq!(
+        fs::read(game.join("output/RPG_RT.ini")).unwrap(),
+        b"[RPG_RT]\r\nGameTitle=Caf\xe9\r\nOther=\xff\r\n"
+    );
+}
+
+#[test]
 fn marker_swap_succeeds_and_invalid_markers_fail_without_panicking() {
     let root = TempDir::new().unwrap();
     let www = mv_fixture(root.path());
@@ -674,35 +754,6 @@ fn json_generate_respects_metadata_markers_and_read_encoding() {
 }
 
 #[test]
-fn comment_prefix_equal_to_line_separator_round_trips_metadata() {
-    let root = TempDir::new().unwrap();
-    let www = mv_fixture(root.path());
-    fs::write(www.join("data/Actors.json"), r#"[null,{"id":1,"name":"Hero"}]"#).unwrap();
-    let out = root.path().join("out");
-    fs::create_dir_all(&out).unwrap();
-
-    let read = run(&cli(
-        &www,
-        &out,
-        &["--comment-prefix", "#", "--line-separator", "#", "read"],
-    ));
-    assert!(read.status.success(), "{}", stderr(&read));
-
-    let actors_path = out.join("translation/actors.txt");
-    let actors = fs::read_to_string(&actors_path).unwrap();
-    assert!(actors.contains("#NAME#Hero"), "{actors}");
-
-    fs::write(&actors_path, actors.replace("Hero#", "Hero#Герой")).unwrap();
-
-    let purge = run(&cli(&www, &out, &["purge"]));
-    assert!(purge.status.success(), "{}", stderr(&purge));
-
-    let purged = fs::read_to_string(&actors_path).unwrap();
-    assert!(purged.contains("#NAME#Hero"), "{purged}");
-    assert!(!purged.contains("#NAME#NAME#"), "{purged}");
-}
-
-#[test]
 fn serde_matches_uppercase_extensions() {
     let root = TempDir::new().unwrap();
     let www = mv_fixture(root.path());
@@ -724,4 +775,124 @@ fn serde_matches_uppercase_extensions() {
     let import = run(&cli(&www, &out, &["serde", "import", "json"]));
     assert!(import.status.success(), "{}", stderr(&import));
     assert!(out.join("translation/SYSTEM.txt").is_file());
+}
+
+#[test]
+fn rm2k_json_generate_ignores_corrupt_metadata() {
+    let root = TempDir::new().unwrap();
+    let game = root.path().join("game");
+    let out = root.path().join("out");
+    fs::create_dir_all(&game).unwrap();
+    fs::create_dir_all(out.join("translation")).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/RM2K");
+    fs::copy(fixtures.join("RPG_RT.ldb"), game.join("RPG_RT.ldb")).unwrap();
+    fs::copy(fixtures.join("RPG_RT.lmt"), game.join("RPG_RT.lmt")).unwrap();
+    fs::write(out.join("translation/.rvpacker-metadata"), "{NOT VALID JSON").unwrap();
+
+    let res = run(&cli(&game, &out, &["json", "generate"]));
+    assert!(res.status.success(), "{}", stderr(&res));
+    assert!(out.join("json/RPG_RT.ldb.json").is_file());
+}
+
+#[test]
+fn serde_export_writes_nothing_when_a_file_fails() {
+    let root = TempDir::new().unwrap();
+    let www = mv_fixture(root.path());
+    let out = root.path().join("out");
+    let translation = out.join("translation");
+    fs::create_dir_all(&translation).unwrap();
+    fs::write(translation.join("actors.txt"), "Hero<#>Heros").unwrap();
+    fs::write(translation.join("zz_bad.txt"), [0xff, 0xfe]).unwrap();
+
+    let res = run(&cli(&www, &out, &["serde", "export", "json"]));
+    assert!(!res.status.success());
+    assert!(!out.join("serde/actors.json").exists());
+}
+
+#[test]
+fn read_rejects_read_encoding_and_map_events_drift_without_force() {
+    let root = TempDir::new().unwrap();
+    let www = mv_fixture(root.path());
+    let out = root.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+
+    let first = run(&cli(&www, &out, &["--read-encoding", "shift_jis", "read"]));
+    assert!(first.status.success(), "{}", stderr(&first));
+
+    let enc_drift = run(&cli(&www, &out, &["--read-encoding", "windows-1251", "read"]));
+    assert!(!enc_drift.status.success());
+    assert!(stderr(&enc_drift).contains("read encoding"), "{}", stderr(&enc_drift));
+
+    let map_drift = run(&cli(&www, &out, &["read", "--map-events"]));
+    assert!(!map_drift.status.success());
+    assert!(stderr(&map_drift).contains("--map-events"), "{}", stderr(&map_drift));
+}
+
+#[test]
+fn skip_maps_and_skip_events_work_end_to_end() {
+    let root = TempDir::new().unwrap();
+    let www = mv_fixture(root.path());
+    fs::write(
+        www.join("data/MapInfos.json"),
+        r#"[null,{"id":1,"name":"Map One","order":1},{"id":2,"name":"Map Two","order":2}]"#,
+    )
+    .unwrap();
+    fs::write(
+        www.join("data/Map001.json"),
+        r#"{"displayName":"First Map","events":[null]}"#,
+    )
+    .unwrap();
+    fs::write(
+        www.join("data/Map002.json"),
+        r#"{"displayName":"Second Map","events":[null]}"#,
+    )
+    .unwrap();
+    fs::write(
+        www.join("data/Actors.json"),
+        r#"[null,{"id":1,"name":"Hero One","nickname":"","profile":""},{"id":2,"name":"Hero Two","nickname":"","profile":""}]"#,
+    )
+    .unwrap();
+    let out = root.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+
+    let res = run(&cli(
+        &www,
+        &out,
+        &["read", "--skip-maps", "1", "--skip-events", "actors:1"],
+    ));
+    assert!(res.status.success(), "{}", stderr(&res));
+
+    let maps = fs::read_to_string(out.join("translation/maps.txt")).unwrap();
+    assert!(!maps.contains("First Map<#>"), "{maps}");
+    assert!(maps.contains("Second Map<#>"), "{maps}");
+    let actors = fs::read_to_string(out.join("translation/actors.txt")).unwrap();
+    assert!(!actors.contains("Hero One<#>"), "{actors}");
+    assert!(actors.contains("Hero Two<#>"), "{actors}");
+}
+
+#[test]
+fn use_ini_title_without_read_encoding_warns_and_succeeds() {
+    let root = TempDir::new().unwrap();
+    let game = root.path().join("vx_game");
+    fs::create_dir_all(game.join("Data")).unwrap();
+    fs::write(game.join("Game.ini"), "[Game]\r\nTitle=Demo\r\n").unwrap();
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/RMVXACE/Data/System.rvdata2"),
+        game.join("Data/System.rvdata2"),
+    )
+    .unwrap();
+    let out = root.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+
+    let res = run(&cli(
+        &game,
+        &out,
+        &["read", "--use-ini-title", "--skip-files", "map,scripts"],
+    ));
+    assert!(res.status.success(), "{}", stderr(&res));
+    let combined = format!("{}{}", String::from_utf8_lossy(&res.stdout), stderr(&res));
+    assert!(
+        combined.to_ascii_lowercase().contains("read-encoding") || combined.to_ascii_lowercase().contains("encoding"),
+        "{combined}"
+    );
 }

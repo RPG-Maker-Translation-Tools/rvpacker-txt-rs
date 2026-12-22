@@ -1,10 +1,3 @@
-//! The `.txt` format's building blocks: line breaks, line splitting, the symbol
-//! predicate, and the glob matcher used by `.rvpacker-ignore`.
-
-#![allow(
-    clippy::iter_on_single_items,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 use rvpacker_txt_rs_lib::core::{
     Glob, IgnoreEntry,
     text::{CustomReplace, TranslationLine, latinize_string, split_translation_line, string_is_only_symbols},
@@ -307,8 +300,8 @@ mod ignore_entries {
 }
 
 mod dialogue_lines {
-    //! A message box with several lines is one translation entry, joined by the `\#` marker. A translation can have more or
-    //! fewer lines than its source, and each case has its own rule for where the lines go on write.
+    // A message box with several lines is one translation entry, joined by the `\#` marker. A translation can have more or
+    // fewer lines than its source, and each case has its own rule for where the lines go on write.
 
     use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
     use serde_json::{Value as Json, from_slice};
@@ -413,8 +406,8 @@ mod dialogue_lines {
 }
 
 mod translation_sections {
-    //! How an append treats the sections of a translation file: ids the game no longer has text for, user comments, and
-    //! repeated or stray sections.
+    // How an append treats the sections of a translation file: ids the game no longer has text for, user comments, and
+    // repeated or stray sections.
 
     use rvpacker_txt_rs_lib::{
         BaseFlags, DuplicateMode, EngineType, Error, Mode, ProcessedData, RPGMFileType, core::Base, types::Scripts,
@@ -592,13 +585,86 @@ mod translation_sections {
     }
 
     #[test]
+    fn append_does_not_steal_active_no_blank_line_translation() {
+        let existing = "<!>ID<#>1\n<!>NAME<#>M1\n<!>ORDER<#>1\nHello\\#World<#>T\n";
+
+        // DuplicateMode::Remove across two maps
+        let mapinfos = r#"[null,{"id":1,"name":"M1","order":1},{"id":2,"name":"M2","order":2}]"#;
+        let map1 = r#"{"displayName":"","events":[null,{"id":1,"name":"E1","x":0,"y":0,"pages":[{"list":[{"code":401,"indent":0,"parameters":["Hello"]},{"code":401,"indent":0,"parameters":[""]},{"code":401,"indent":0,"parameters":["World"]}]}]}]}"#;
+        let map2 = r#"{"displayName":"","events":[null,{"id":1,"name":"E1","x":0,"y":0,"pages":[{"list":[{"code":401,"indent":0,"parameters":["Hello"]},{"code":401,"indent":0,"parameters":["World"]}]}]}]}"#;
+        let mut dedup = Base::new(APPEND, EngineType::MVMZ);
+        dedup.duplicate_mode = DuplicateMode::Remove;
+        dedup.begin_maps(mapinfos.as_bytes(), Some(existing)).unwrap();
+        dedup.process_map("Map001.json", map1.as_bytes()).unwrap();
+        dedup.process_map("Map002.json", map2.as_bytes()).unwrap();
+        let dedup_out = text(&dedup.finish_maps());
+        assert_eq!(
+            dedup_out,
+            "<!>ID<#>1\n<!>NAME<#>M1\n<!>ORDER<#>1\nHello\\#\\#World<#>\n<!>ID<#>2\n<!>NAME<#>M2\n<!>ORDER<#>2\nHello\\#World<#>T"
+        );
+
+        // DuplicateMode::Allow within one map
+        let mapinfos1 = r#"[null,{"id":1,"name":"M1","order":1}]"#;
+        let map_both = r#"{"displayName":"","events":[null,{"id":1,"name":"E1","x":0,"y":0,"pages":[{"list":[{"code":401,"indent":0,"parameters":["Hello"]},{"code":401,"indent":0,"parameters":[""]},{"code":401,"indent":0,"parameters":["World"]},{"code":101,"indent":0,"parameters":[]},{"code":401,"indent":0,"parameters":["Hello"]},{"code":401,"indent":0,"parameters":["World"]}]}]}]}"#;
+        let mut allow = Base::new(APPEND, EngineType::MVMZ);
+        allow.duplicate_mode = DuplicateMode::Allow;
+        allow.begin_maps(mapinfos1.as_bytes(), Some(existing)).unwrap();
+        allow.process_map("Map001.json", map_both.as_bytes()).unwrap();
+        let allow_out = text(&allow.finish_maps());
+        assert_eq!(
+            allow_out,
+            "<!>ID<#>1\n<!>NAME<#>M1\n<!>ORDER<#>1\nHello\\#\\#World<#>\nHello\\#World<#>T"
+        );
+    }
+
+    #[test]
+    fn allow_append_with_map_events_does_not_steal_another_events_legacy_row() {
+        let mapinfos = br#"[null,{"id":1,"name":"M1","order":1,"parentId":0}]"#;
+        let map = br#"{
+            "displayName": "",
+            "events": [
+                null,
+                {"id":1,"name":"Ev1","pages":[{"list":[
+                    {"code":101,"indent":0,"parameters":["",0,0,2]},
+                    {"code":401,"indent":0,"parameters":["Hello"]},
+                    {"code":401,"indent":0,"parameters":[""]},
+                    {"code":401,"indent":0,"parameters":["World"]},
+                    {"code":0,"indent":0,"parameters":[]}
+                ]}]},
+                {"id":2,"name":"Ev2","pages":[{"list":[
+                    {"code":101,"indent":0,"parameters":["",0,0,2]},
+                    {"code":401,"indent":0,"parameters":["Hello"]},
+                    {"code":401,"indent":0,"parameters":["World"]},
+                    {"code":0,"indent":0,"parameters":[]}
+                ]}]}
+            ]
+        }"#;
+        let existing = "<!>ID<#>1\nHello\\#World<#>T";
+
+        let mut base = Base::new(APPEND, EngineType::MVMZ);
+        base.duplicate_mode = DuplicateMode::Allow;
+        base.map_events = true;
+        base.begin_maps(mapinfos, Some(existing)).unwrap();
+        base.process_map("Map001.json", map).unwrap();
+        let out = text(&base.finish_maps());
+
+        assert_eq!(
+            out,
+            "<!>ID<#>1\n<!>NAME<#>M1\n<!>ORDER<#>1\n\
+             <!>EVENT ID<#>1\n<!>EVENT NAME<#>Ev1\n<!>EVENT POS<#>0,0\nHello\\#\\#World<#>\n\
+             <!>EVENT ID<#>2\n<!>EVENT NAME<#>Ev2\n<!>EVENT POS<#>0,0\nHello\\#World<#>T"
+        );
+    }
+
+    #[test]
     fn append_and_purge_preserve_skipped_section_with_metadata_and_comments() {
         let game = r#"[null,{"id":1,"name":"","description":"A"},{"id":2,"name":"","description":"B"}]"#;
         let existing = "<!>ID<#>1\n<!>NAME<#>Herb\n<!> keep me\n<!>ID<#>2\nB<#>TB\n";
 
         for mode in [APPEND, Mode::Purge] {
             let mut base = Base::new(mode, EngineType::MVMZ);
-            base.skip_events.insert(RPGMFileType::Items, [1].into_iter().collect());
+            base.skip_events
+                .insert(RPGMFileType::Items, std::iter::once(1).collect());
 
             let output = text(
                 &base
@@ -628,7 +694,8 @@ mod translation_sections {
         for duplicates in [DuplicateMode::Allow, DuplicateMode::Remove] {
             let mut base = Base::new(Mode::read(), EngineType::MVMZ);
             base.duplicate_mode = duplicates;
-            base.skip_events.insert(RPGMFileType::Items, [1].into_iter().collect());
+            base.skip_events
+                .insert(RPGMFileType::Items, std::iter::once(1).collect());
 
             let output = text(
                 &base
@@ -678,7 +745,8 @@ mod translation_sections {
         let game = r#"[null,{"id":1,"name":"","description":"A"},{"id":2,"name":"","description":"B"}]"#;
 
         let mut base = Base::new(Mode::Write, EngineType::MVMZ);
-        base.skip_events.insert(RPGMFileType::Items, [1].into_iter().collect());
+        base.skip_events
+            .insert(RPGMFileType::Items, std::iter::once(1).collect());
 
         let written = text(
             &base
@@ -950,8 +1018,8 @@ Hello<#>Salut"
 }
 
 mod append_stable {
-    //! Appending to a translation file the same game produced changes nothing: no section appears for an id the game has
-    //! no text for, such as the System sections an engine does not have.
+    // Appending to a translation file the same game produced changes nothing: no section appears for an id the game has
+    // no text for, such as the System sections an engine does not have.
 
     use rvpacker_txt_rs_lib::{EngineType, FileFlags, Mode, Processor};
     use std::{fs, path::Path};

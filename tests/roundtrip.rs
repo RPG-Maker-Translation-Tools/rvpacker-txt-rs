@@ -1,10 +1,3 @@
-//! Read a synthetic MV/MZ file into a translation, fill the translation in, and
-//! write it back - the `initialize_translation` -> `flush_translation` ->
-//! `finish_translation` lifecycle that every file kind runs through.
-//!
-//! MV/MZ is used because its files are plain JSON, so a fixture is a string
-//! literal rather than a Marshal blob. The lifecycle itself is engine-agnostic.
-
 use rvpacker_txt_rs_lib::{EngineType, Error, Mode, core::Base};
 use serde_json::{Value as Json, from_slice};
 
@@ -343,6 +336,51 @@ mod maps {
     }
 
     #[test]
+    fn unscoped_nul_prefixed_map_line_stays_unscoped_on_purge_and_append() {
+        use rvpacker_txt_rs_lib::{BaseFlags, DuplicateMode};
+
+        let map = r#"{"displayName":"","events":[null,{"id":1,"name":"EV001","x":0,"y":0,"pages":[{"list":[{"code":401,"indent":0,"parameters":["Hello"]}]}]}]}"#;
+        let translation = "<!>ID<#>1\n<!>EVENT ID<#>1\n<!>EVENT NAME<#>EV001\n<!>EVENT POS<#>0,0\nHello<#>Salut\n<!>EVENT ID<#>\n\x001\x00hello<#>Unscoped\n";
+
+        for mode in [
+            Mode::Purge,
+            Mode::Read {
+                append: true,
+                force: false,
+            },
+        ] {
+            let mut base = Base::new(mode, EngineType::MVMZ);
+            base.duplicate_mode = DuplicateMode::Allow;
+            base.flags = BaseFlags::CreateIgnore;
+            base.map_events = true;
+            base.begin_maps(MAPINFOS.as_bytes(), Some(translation)).unwrap();
+            base.process_map("Map001.json", map.as_bytes()).unwrap();
+            let output = String::from_utf8(base.finish_maps().as_ref().to_vec()).unwrap();
+            assert!(
+                output.contains("<!>EVENT ID<#>\n\x001\x00hello<#>Unscoped"),
+                "mode={mode:?}, output={output:?}"
+            );
+        }
+
+        // Untranslated unscoped \01\0hello must keep its literal prefix in .rvpacker-ignore on purge.
+        let untranslated = "<!>ID<#>1\n<!>EVENT ID<#>1\n<!>EVENT NAME<#>EV001\n<!>EVENT POS<#>0,0\nHello<#>Salut\n<!>EVENT ID<#>\n\x001\x00hello<#>\n";
+        let mut purger = Base::new(Mode::Purge, EngineType::MVMZ);
+        purger.duplicate_mode = DuplicateMode::Allow;
+        purger.flags = BaseFlags::CreateIgnore;
+        purger.map_events = true;
+        purger.begin_maps(MAPINFOS.as_bytes(), Some(untranslated)).unwrap();
+        purger.process_map("Map001.json", map.as_bytes()).unwrap();
+        let _ = purger.finish_maps();
+        let ignored: Vec<String> = purger
+            .ignore
+            .map
+            .values()
+            .flat_map(|entry| entry.lines().map(std::borrow::Cow::into_owned))
+            .collect();
+        assert_eq!(ignored, vec!["\x001\x00hello".to_owned()]);
+    }
+
+    #[test]
     fn malformed_display_name_metadata_leaves_display_name_unchanged_on_write() {
         let translation = "<!>ID<#>1\n<!>NAME<#>Town\n<!>IN-GAME DISPLAYED NAME: Riverside\nHello there.\\#Second \
                            page of text.<#>[Dialogue]\n";
@@ -446,16 +484,16 @@ mod system_file {
 }
 
 mod encoding {
-    //! VX Ace's Ruby 1.9+ Marshal format tags a `Str` with the `E`/`encoding`
-    //! ivar it actually declared - `Base::extract_string` is supposed to trust
-    //! that ivar on read. On write, translated text is always encoded per
-    //! `Base::set_write_encoding` (UTF-8 by default) rather than back into
-    //! whatever the source declared - preserving the source encoding would
-    //! silently corrupt any translation into a script that encoding can't
-    //! represent (Windows-1251 can't hold Japanese, `Shift_JIS` can't hold
-    //! Cyrillic, etc.). These build a fixture by hand (via
-    //! `marshal_rs::arena::Arena`, since no bundled fixture project uses a
-    //! non-UTF-8 declared encoding) and check both directions.
+    // VX Ace's Ruby 1.9+ Marshal format tags a `Str` with the `E`/`encoding`
+    // ivar it actually declared - `Base::extract_string` is supposed to trust
+    // that ivar on read. On write, translated text is always encoded per
+    // `Base::set_write_encoding` (UTF-8 by default) rather than back into
+    // whatever the source declared - preserving the source encoding would
+    // silently corrupt any translation into a script that encoding can't
+    // represent (Windows-1251 can't hold Japanese, `Shift_JIS` can't hold
+    // Cyrillic, etc.). These build a fixture by hand (via
+    // `marshal_rs::arena::Arena`, since no bundled fixture project uses a
+    // non-UTF-8 declared encoding) and check both directions.
 
     use marshal_rs::arena::Arena;
     use rvpacker_txt_rs_lib::{EngineType, Error, Mode, core::Base};
@@ -806,8 +844,8 @@ mod encoding {
 }
 
 mod shared_duplicates {
-    //! With duplicates removed, a line shared by several entries is stored once, in the first entry's section. An entry whose
-    //! text is all shared has no section of its own, and must still be written with its translations, as a map is.
+    // With duplicates removed, a line shared by several entries is stored once, in the first entry's section. An entry whose
+    // text is all shared has no section of its own, and must still be written with its translations, as a map is.
 
     use rvpacker_txt_rs_lib::{DuplicateMode, EngineType, Mode, core::Base};
     use serde_json::{Value as Json, from_slice};

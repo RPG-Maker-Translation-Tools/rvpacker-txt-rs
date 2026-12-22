@@ -1,6 +1,10 @@
 //! Wolf RPG Editor files through the translation layer: read, then write and purge from the read's own output.
+
+mod common;
+
+use common::filled;
 use encoding_rs::SHIFT_JIS;
-use rvpacker_txt_rs_lib::{DuplicateMode, EngineType, Mode, ProcessedData, RPGMFileType, core::Base};
+use rvpacker_txt_rs_lib::{DuplicateMode, EngineType, Mode, RPGMFileType, core::Base};
 
 /// The file kinds by selector bits 0-1, each with the name its source gets.
 const KINDS: [(RPGMFileType, &str); 4] = [
@@ -66,9 +70,4 @@ fn run(input: &[u8]) {
     if let Err(error) = process(Mode::read(), &sources, None) {
         panic!("own write output must read back: {error}");
     }
-}
-
-/// A read's output with every empty translation filled, so writing it back changes the game.
-fn filled(data: &ProcessedData) -> String {
-    String::from_utf8_lossy(data.as_ref()).replace("<#>\n", "<#>x\n")
 }

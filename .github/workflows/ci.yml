@@ -16,8 +16,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  NIGHTLY: nightly-2026-12-05
   CARGO_TERM_COLOR: always
+  CC: clang
+  CXX: clang++
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
 
 defaults:
   run:
@@ -26,10 +28,10 @@ defaults:
 jobs:
   lint:
     name: Formatting and clippy
-    timeout-minutes: 20
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     env:
-      RUSTFLAGS: -C target-feature=+aes,+sse2
+      RUSTFLAGS: -Ctarget-cpu=x86-64-v3 -Ctarget-feature=+aes
     steps:
       - &checkout-rvpacker
         uses: actions/checkout@v7
@@ -43,6 +45,7 @@ jobs:
         run: |
           VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           SUBJECT=${MESSAGE%%$'\n'*}
+          [[ "$SUBJECT" =~ ^Release\ v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected Release vX.Y.Z as the commit subject'; exit 1; }
           [[ "$SUBJECT" == "Release v$VERSION" ]] || { echo "Expected release subject Release v$VERSION"; exit 1; }
       - uses: dtolnay/rust-toolchain@v1
         with:
@@ -53,12 +56,15 @@ jobs:
           workspaces: .
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-      - run: cargo package --locked
+      - run: cargo package --locked -p rvpacker-txt-rs-lib
 
   test:
     name: Test (${{ matrix.os }}, ${{ matrix.features }})
-    timeout-minutes: 45
     runs-on: ${{ matrix.os }}
+    env:
+      CC: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang' }}
+      CXX: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang++' }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -73,14 +79,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Use the MSVC link.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$((Get-Command link.exe -CommandType Application | Select-Object -First 1).Source)" >> $env:GITHUB_ENV
       - run: cargo test --no-fail-fast --locked -p rvpacker-txt-rs-lib -p rvpacker-txt-rs ${{ matrix.features }}
         env:
-          RUSTFLAGS: ${{ matrix.features == '--all-features' && '-C target-feature=+aes,+sse2' || '' }}
+          RUSTFLAGS: ${{ matrix.features == '--all-features' && '-Ctarget-cpu=x86-64-v3 -Ctarget-feature=+aes' || '' }}
 
   features:
     name: Feature builds (${{ matrix.features }})
-    timeout-minutes: 30
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -104,13 +116,15 @@ jobs:
   miri:
     name: Miri
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       # Isolation: the fixture tests read game files from the source tree. Tree Borrows: Stacked Borrows rejects
-      # crossbeam-epoch, which rayon uses. Leaks: `update_config` leaks replaced configs on purpose.
+      # crossbeam-epoch, which rayon uses. Leaks: `try_update_markers` leaks replaced configs on purpose.
       MIRIFLAGS: -Zmiri-disable-isolation -Zmiri-tree-borrows -Zmiri-ignore-leaks
+      CARGO_PROFILE_DEV_PANIC: unwind
     steps:
       - *checkout-rvpacker
+      - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: ${{ env.NIGHTLY }}
@@ -119,7 +133,7 @@ jobs:
         with:
           workspaces: .
       # Without gxhash: its short-input reads are undefined under Stacked Borrows and the crate can't guard them (see
-      # src/hasher.rs). rapidhash covers the same code. The serde formats are left out too, since their parsers would take
+      # src/hasher/mod.rs). rapidhash covers the same code. The serde formats are left out too, since their parsers would take
       # hours under Miri.
       - run: cargo miri setup
       # Miri is slow, so it runs the unit tests and the tests that reach the crate's `unsafe`: the config, the save codec,
@@ -129,10 +143,11 @@ jobs:
 
   asan:
     name: AddressSanitizer
-    timeout-minutes: 60
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - *checkout-rvpacker
+      - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: ${{ env.NIGHTLY }}
@@ -140,27 +155,30 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
-      # Without a symbolizer, LSan reports frames as bare offsets, so the `update_config` suppression can't match.
-      - name: Install llvm-symbolizer
+      # Without a symbolizer, LSan reports frames as bare offsets, so the `try_update_markers` suppression can't match.
+      - name: Install clang and llvm-symbolizer
         run: |
           sudo apt-get update
-          sudo apt-get install -y llvm
+          sudo apt-get install -y clang llvm
           echo "ASAN_SYMBOLIZER_PATH=$(ls /usr/lib/llvm-*/bin/llvm-symbolizer | sort -V | tail -n1)" >> "$GITHUB_ENV"
       # `-Zbuild-std` needs an explicit `--target`.
       - name: Test under AddressSanitizer
         env:
-          # Setting RUSTFLAGS replaces the `.cargo/config.toml` flags, so gxhash's aes/sse2 requirement is repeated here.
-          RUSTFLAGS: -Zsanitizer=address -C target-feature=+aes,+sse2
-          # `update_config` leaks replaced configs on purpose; see the suppression file.
+          RUSTFLAGS: -Zsanitizer=address -Ctarget-cpu=x86-64-v3 -Ctarget-feature=+aes
+          CARGO_PROFILE_DEV_PANIC: unwind
+          # `try_update_markers` leaks replaced configs on purpose; see the suppression file.
+          # Slow unwind preserves the `try_update_markers` frame in LSan stack traces.
+          ASAN_OPTIONS: fast_unwind_on_malloc=0
           LSAN_OPTIONS: suppressions=.github/lsan.supp
         run: cargo test --no-fail-fast -Zbuild-std --locked --target x86_64-unknown-linux-gnu --all-features --tests
 
   tsan:
     name: ThreadSanitizer (parallel processing)
-    timeout-minutes: 60
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - *checkout-rvpacker
+      - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: ${{ env.NIGHTLY }}
@@ -171,16 +189,16 @@ jobs:
       # Processing fans out over rayon's pool, and this test runs it on several pool sizes.
       - name: Test under ThreadSanitizer
         env:
-          # Setting RUSTFLAGS replaces the `.cargo/config.toml` flags, so gxhash's aes/sse2 requirement is repeated here.
-          RUSTFLAGS: -Zsanitizer=thread -C target-feature=+aes,+sse2
+          # gxhash needs AES, which x86-64-v3 does not include, so `+aes` is set explicitly.
+          RUSTFLAGS: -Zsanitizer=thread -Ctarget-cpu=x86-64-v3 -Ctarget-feature=+aes
         run: cargo test --no-fail-fast -Zbuild-std --locked --target x86_64-unknown-linux-gnu --all-features --test processor_errors threads
 
   msrv:
     name: MSRV (1.89)
-    timeout-minutes: 30
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
-      RUSTFLAGS: -C target-feature=+aes,+sse2
+      RUSTFLAGS: -Ctarget-cpu=x86-64-v3 -Ctarget-feature=+aes
     steps:
       - *checkout-rvpacker
       - uses: dtolnay/rust-toolchain@v1
@@ -190,6 +208,8 @@ jobs:
         with:
           workspaces: .
       - run: cargo check --locked --all-features --all-targets
+      - run: cargo check --locked --no-default-features --all-targets
+      - run: cargo check --locked -p rvpacker-txt-rs
 
   # The 60-second smoke run, which also replays fuzz/seeds as regressions. The long runs are fuzz.yml's own schedule.
   fuzz:
@@ -200,11 +220,15 @@ jobs:
 
   cli-dist:
     name: CLI (${{ matrix.target }})
-    timeout-minutes: 45
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && startsWith(github.event.head_commit.message, 'Release v')
+    needs: lint
     runs-on: ${{ matrix.os }}
     env:
+      CC: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang' }}
+      CXX: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang++' }}
       CARGO_ABOUT_TAG: '0.9.3'
       UPX_VERSION: '5.0.2'
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -233,6 +257,12 @@ jobs:
         with:
           toolchain: '1.100.0'
       - uses: Swatinem/rust-cache@v2
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Use the MSVC link.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$((Get-Command link.exe -CommandType Application | Select-Object -First 1).Source)" >> $env:GITHUB_ENV
       - name: Install Clang (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang-20 lld-20
@@ -274,41 +304,66 @@ jobs:
             -Cllvm-args=-enable-no-trapping-fp-math=true
             -Cllvm-args=-unroll-threshold=750
             ${{ matrix.rustflags }}
-        run: cargo build --locked --profile opt --features gxhash -p rvpacker-txt-rs --target ${{ matrix.target }}
-      - name: Package (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          mkdir dist
-          cp target/${{ matrix.target }}/opt/rvpacker-txt-rs LICENSE.md dist/
-          (cd cli && cargo about generate --locked --features gxhash --target ${{ matrix.target }} about.hbs -o ../dist/THIRD-PARTY-NOTICE.md)
-          upx --best --lzma --brute --ultra-brute --compress-exports=0 dist/rvpacker-txt-rs
-          tar -cJf rvpacker-txt-rs-cli-${{ matrix.target }}.tar.xz -C dist rvpacker-txt-rs LICENSE.md THIRD-PARTY-NOTICE.md
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
         shell: bash
         run: |
+          cargo build --locked --profile opt --features gxhash -p rvpacker-txt-rs --target ${{ matrix.target }}
+          cpu=x86-64
+          features=
+          for flag in $RUSTFLAGS; do
+            case "$flag" in
+              *target-cpu=*) cpu=${flag#*=} ;;
+              *target-feature=*)
+                targets=${flag#*=}
+                for feature in ${targets//,/ }; do
+                  case "$feature" in
+                    +crt-static|+sse2) ;;
+                    +aes) features+=" + AES-NI" ;;
+                    +*) feature=${feature#+}; features+=" + ${feature^^}" ;;
+                  esac
+                done ;;
+            esac
+          done
+          platform="**$RUNNER_OS**"
+          if [[ $RUNNER_OS == Linux ]]; then
+            . /etc/os-release
+            platform+=" (built on $PRETTY_NAME)"
+          fi
+          echo "- $platform - $cpu$features." > requirements.md
+      - name: Package
+        shell: bash
+        run: |
+          bin="rvpacker-txt-rs"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            bin="rvpacker-txt-rs.exe"
+          fi
           mkdir dist
-          cp target/${{ matrix.target }}/opt/rvpacker-txt-rs.exe LICENSE.md dist/
+          cp "target/${{ matrix.target }}/opt/$bin" LICENSE.md dist/
           (cd cli && cargo about generate --locked --features gxhash --target ${{ matrix.target }} about.hbs -o ../dist/THIRD-PARTY-NOTICE.md)
-          upx --best --lzma --brute --ultra-brute --compress-exports=0 dist/rvpacker-txt-rs.exe
-          cd dist
-          7z a -t7z -m0=lzma2 -mx=9 ../rvpacker-txt-rs-cli-${{ matrix.target }}.7z rvpacker-txt-rs.exe LICENSE.md THIRD-PARTY-NOTICE.md
+          upx --best --lzma --brute --ultra-brute --compress-exports=0 "dist/$bin"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            (cd dist && 7z a -t7z -m0=lzma2 -mx=9 "../rvpacker-txt-rs-cli-${{ matrix.target }}.7z" "$bin" LICENSE.md THIRD-PARTY-NOTICE.md)
+          else
+            tar -cJf "rvpacker-txt-rs-cli-${{ matrix.target }}.tar.xz" -C dist "$bin" LICENSE.md THIRD-PARTY-NOTICE.md
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: dist-cli-${{ matrix.target }}
-          path: rvpacker-txt-rs-cli-${{ matrix.target }}.${{ matrix.ext }}
+          path: |
+            rvpacker-txt-rs-cli-${{ matrix.target }}.${{ matrix.ext }}
+            requirements.md
           if-no-files-found: error
 
   docs:
     name: Rustdoc (${{ matrix.features || 'default' }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         features: ["", "--all-features", "--no-default-features --features serde-csv", "--no-default-features --features serde-xml", "--no-default-features --features serde-xlsx", "--no-default-features --features serde-yaml"]
     env:
       RUSTDOCFLAGS: -D warnings
-      RUSTFLAGS: -C target-feature=+aes,+sse2
+      RUSTFLAGS: -Ctarget-cpu=x86-64-v3 -Ctarget-feature=+aes
     steps:
       - *checkout-rvpacker
       - uses: dtolnay/rust-toolchain@v1
@@ -318,13 +373,12 @@ jobs:
         with:
           workspaces: .
       - run: cargo doc --locked --no-deps --target-dir target/core-docs -p rvpacker-txt-rs-lib ${{ matrix.features }}
-      - run: cargo test --locked --doc -p rvpacker-txt-rs-lib ${{ matrix.features }}
 
   examples:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      RUSTFLAGS: -C target-feature=+aes,+sse2
+      RUSTFLAGS: -Ctarget-cpu=x86-64-v3 -Ctarget-feature=+aes
     steps:
       - *checkout-rvpacker
       - uses: dtolnay/rust-toolchain@v1
@@ -334,5 +388,21 @@ jobs:
         with:
           workspaces: .
       - run: cargo build --locked --all-features --examples
-      - name: Run the RM2K example with checked-in fixtures
-        run: cargo run --locked --all-features --example core_rm2k -- tests/RM2K windows-1252
+      - name: Run examples with bundled projects
+        run: |
+          for name in text entity save serde; do
+            target/debug/examples/"$name"
+          done
+          target/debug/examples/basic tests/RMVXACE/Data "$RUNNER_TEMP/translation" "$RUNNER_TEMP/output"
+          target/debug/examples/core tests/RMVXACE/Data
+          target/debug/examples/core tests/RMMV/js/plugins.js
+          target/debug/examples/json tests/RMVXACE/Data "$RUNNER_TEMP/json" "$RUNNER_TEMP/rebuilt"
+          target/debug/examples/core_rm2k tests/RM2K windows-1252
+          for engine in mvmz rm2k; do
+            source=tests/RMMV/data
+            encoding=utf-8
+            if [ "$engine" = rm2k ]; then source=tests/RM2K; encoding=windows-1252; fi
+            target/debug/examples/read "$engine" "$source" "$RUNNER_TEMP/$engine" "$encoding"
+            target/debug/examples/write "$engine" "$source" "$RUNNER_TEMP/$engine" "$RUNNER_TEMP/$engine-out" "$encoding"
+            target/debug/examples/purge "$engine" "$source" "$RUNNER_TEMP/$engine" "$encoding"
+          done

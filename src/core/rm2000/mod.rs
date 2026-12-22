@@ -7,12 +7,20 @@
 //! their own extraction/injection directly against `rm2k-lib`'s structs, while
 //! reusing everything engine-agnostic on [`super::Base`]: translation
 //! bookkeeping, ignore files, duplicate handling, txt serialization.
+//!
+//! ```no_run
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, Processor};
+//!
+//! let mut project = Processor::new(Mode::read());
+//! project.process(EngineType::RM2K, "Game", "Game/translation", None)?;
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
 
 mod database;
 mod event_list;
 mod map;
 
-pub use map::{Rm2kMapWalk, Rm2kTree, Rm2kTreeIndex};
+pub use map::{Rm2kTree, Rm2kTreeIndex};
 
 use super::{Base, string_is_only_symbols};
 use crate::{
@@ -38,7 +46,7 @@ pub fn load_lcf<'a, T>(
 
     impl DiagSink for Loss {
         fn push(&mut self, diag: Diagnostic) {
-            if !matches!(diag.kind, DiagKind::UnknownChunk | DiagKind::BadMagic) {
+            if !matches!(diag.kind, DiagKind::UnknownChunk) {
                 self.0.get_or_insert(diag);
             }
         }
@@ -64,7 +72,7 @@ impl Base {
         // Text that failed to decode fails this file, before anything of it is written.
         Self::take_decode_error()?;
 
-        if self.mode.is_write() || (!processed && !self.mode.is_purge()) {
+        if self.mode.is_write() || (!processed && self.mode.is_default()) {
             return Ok(None);
         }
 
@@ -76,7 +84,7 @@ impl Base {
         file_type: RPGMFileType,
         list: &mut rm2k::field::List<T>,
         translation: Option<&str>,
-        id_of: fn(&T) -> u32,
+        id_of: fn(&T) -> i32,
         name_of: fn(&T) -> &[u8],
         mut process_entity: impl FnMut(&mut Self, &mut T) -> Result<(), Error>,
     ) -> Result<Option<ProcessedData>, Error> {
@@ -87,7 +95,7 @@ impl Base {
         let mut processed = false;
 
         for entity in list.iter_mut() {
-            let id = id_of(entity);
+            let id = id_of(entity) as u32;
 
             if self.get_translation_map(id).is_break() {
                 if self.mode.is_purge() {
@@ -132,7 +140,9 @@ impl Base {
         }
 
         if self.mode.is_write() {
-            if let Some(translated) = self.get_key(&text) {
+            if let Some(translated) = self.get_key(&text)
+                && self.should_write_translation(&text, &translated.translation)
+            {
                 let bytes = self.encode_text(&translated.translation);
                 *field = rm2k::field::DbStr::from_vec(bytes);
                 self.write_hits += 1;
@@ -158,7 +168,7 @@ impl Base {
 /// returned - the caller collects every section's mutations onto one shared
 /// [`rm2k::rpg::Database`] and re-serializes it once, after every section ran.
 macro_rules! rm2k_entity_pass {
-    ($(#[$meta:meta])* $fn_name:ident, $file_type:expr, $ty:ty, { $($field:ident),+ $(,)? }) => {
+    ($(#[$meta:meta])* $fn_name:ident, $file_type:expr, $ty:ty, { $($field:ident),+ $(,)? } $(, easyrpg_msg { $($efield:ident),+ $(,)? })?) => {
         impl Base {
             $(#[$meta])*
             /// # Errors
@@ -173,10 +183,15 @@ macro_rules! rm2k_entity_pass {
                     $file_type,
                     list,
                     translation,
-                    |entity| entity.id as u32,
+                    |entity| entity.id,
                     |entity| entity.name.as_bytes(),
                     |base, entity| {
                         $( base.process_rm2k_string_field(&mut entity.$field); )+
+                        $( $(
+                            if entity.$efield.as_bytes() != b"default_message" {
+                                base.process_rm2k_string_field(&mut entity.$efield);
+                            }
+                        )+ )?
                         Ok(())
                     },
                 )

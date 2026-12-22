@@ -1,15 +1,8 @@
-#![allow(
-    clippy::assert_is_empty,
-    reason = "The assertion directly expresses the expected emptiness."
-)]
-#![allow(
-    clippy::needless_pass_by_value,
-    reason = "Ownership keeps the call site simple and does not require an extra copy."
-)]
 use super::*;
 use crate::archive::tests::{files_under, write_test_archive};
 use encoding_rs::{SHIFT_JIS, UTF_8};
 use rpgmad_lib::Engine;
+use std::fs::write;
 use tempfile::tempdir;
 
 fn parse_cli(input: &Path, extra: &[&str]) -> Cli {
@@ -137,6 +130,7 @@ fn skip_event_kinds_resolves_names_and_rejects_unknown_ones() {
     assert!(err.to_string().contains("bogus"), "{err}");
 }
 
+#[allow(clippy::needless_pass_by_value)]
 fn is_variant(result: Result<RPGMFileType, String>, expected: RPGMFileType) -> bool {
     matches!(result, Ok(file) if std::mem::discriminant(&file) == std::mem::discriminant(&expected))
 }
@@ -164,6 +158,7 @@ fn resolve_file_type_maps_names_per_engine() {
 
     let rm2k = [
         ("actors", RPGMFileType::Rm2kActors),
+        ("battlecommands", RPGMFileType::Rm2kBattleCommands),
         ("classes", RPGMFileType::Rm2kClasses),
         ("commonevents", RPGMFileType::Rm2kCommonEvents),
         ("enemies", RPGMFileType::Rm2kEnemies),
@@ -216,6 +211,7 @@ fn metadata_round_trips_and_writes_hashes_sorted() {
         comment_prefix: Some("<!>".into()),
         read_encoding: Some("Shift_JIS".into()),
         map_events: true,
+        use_ini_title: false,
         hashes: Some(hashes),
     };
 
@@ -369,7 +365,10 @@ fn session_output_defaults_to_input_with_translation_folder() {
 
     assert_eq!(session.output_dir, input);
     assert_eq!(session.translation_path, input.join("translation"));
-    assert_eq!(session.source_path, input.join("data"));
+    assert_eq!(
+        session.source_path.canonicalize().unwrap(),
+        input.join("data").canonicalize().unwrap()
+    );
 }
 
 #[test]
@@ -762,8 +761,240 @@ fn extract_archive_updates_paths_for_lowercase_data_dir() {
 }
 
 #[test]
-fn parse_marker_rejects_empty_and_multiline() {
-    assert_eq!(parse_marker("||").as_deref(), Ok("||"));
-    assert!(!parse_marker("").unwrap_err().is_empty());
-    assert!(!parse_marker("a\nb").unwrap_err().is_empty());
+fn archive_read_encoding_overrides_read_encoding() {
+    let root = tempdir().unwrap();
+    let (jp_name, _, _) = SHIFT_JIS.encode("Data/テスト.rxdata");
+    let input = archive_game(root.path(), &[(jp_name.as_ref(), b"test")]);
+    let mut cli = parse_cli(
+        &input,
+        &[
+            "--archive-read-encoding",
+            "shift_jis",
+            "--read-encoding",
+            "windows-1252",
+            "read",
+        ],
+    );
+    let mut start = Instant::now();
+    let mut session = Session::new(&mut cli, &mut start).unwrap();
+
+    session.extract_archive(Some(encoding_rs::WINDOWS_1252)).unwrap();
+
+    assert!(session.source_path.join("テスト.rxdata").exists());
+}
+
+#[test]
+fn write_rm2k_title_rejects_bad_titles_and_missing_key() {
+    use std::fs;
+
+    let root = tempdir().unwrap();
+    let game = root.path().join("game");
+    fs::create_dir_all(&game).unwrap();
+    fs::write(game.join("RPG_RT.ldb"), b"").unwrap();
+    fs::write(game.join("RPG_RT.lmt"), b"").unwrap();
+    let ini = game.join("RPG_RT.ini");
+    fs::write(&ini, b"GameTitle=Old\n").unwrap();
+
+    let mut cli = parse_cli(&game, &["--write-encoding", "shift_jis", "write"]);
+    let mut start = Instant::now();
+    let session = Session::new(&mut cli, &mut start).unwrap();
+    let out = root.path().join("out");
+
+    for bad in ["a\nb", "a\rb", "a\0b", "Café"] {
+        assert!(session.write_rm2k_title(&out, bad).is_err(), "{bad:?}");
+    }
+
+    fs::write(&ini, b"OtherKey=Value\n").unwrap();
+    assert!(session.write_rm2k_title(&out, "Valid").is_err());
+}
+
+#[test]
+fn write_rm2k_title_preserves_utf8_bom() {
+    use std::fs;
+
+    let root = tempdir().unwrap();
+    let game = root.path().join("game");
+    fs::create_dir_all(&game).unwrap();
+    fs::write(game.join("RPG_RT.ldb"), b"").unwrap();
+    fs::write(game.join("RPG_RT.lmt"), b"").unwrap();
+    fs::write(game.join("RPG_RT.ini"), b"\xef\xbb\xbfGameTitle=Old\n").unwrap();
+
+    let mut cli = parse_cli(&game, &["write"]);
+    let mut start = Instant::now();
+    let session = Session::new(&mut cli, &mut start).unwrap();
+    let out = root.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+
+    session.write_rm2k_title(&out, "New").unwrap();
+    assert_eq!(
+        fs::read(out.join("RPG_RT.ini")).unwrap(),
+        b"\xef\xbb\xbfGameTitle=New\n"
+    );
+}
+
+#[test]
+fn write_rm2k_title_strips_utf8_bom_for_legacy_encoding() {
+    use std::fs;
+
+    let root = tempdir().unwrap();
+    let game = root.path().join("game");
+    fs::create_dir_all(&game).unwrap();
+    fs::write(game.join("RPG_RT.ldb"), b"").unwrap();
+    fs::write(game.join("RPG_RT.lmt"), b"").unwrap();
+    fs::write(game.join("RPG_RT.ini"), b"\xef\xbb\xbf[RPG_RT]\r\nGameTitle=Old\r\n").unwrap();
+
+    let mut cli = parse_cli(&game, &["write", "--write-encoding", "windows-1252"]);
+    let mut start = Instant::now();
+    let session = Session::new(&mut cli, &mut start).unwrap();
+    let out = root.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+
+    session.write_rm2k_title(&out, "Café").unwrap();
+    assert_eq!(
+        fs::read(out.join("RPG_RT.ini")).unwrap(),
+        b"[RPG_RT]\r\nGameTitle=Caf\xe9\r\n"
+    );
+}
+
+#[test]
+fn reject_encoding_flags_rejects_inapplicable_subcommands() {
+    let root = tempdir().unwrap();
+    let game = mv_game(root.path());
+
+    for args in [
+        &["read", "--write-encoding", "shift-jis"][..],
+        &["write", "--archive-read-encoding", "shift-jis"][..],
+        &["purge", "--read-encoding", "shift-jis"][..],
+        &["purge", "--write-encoding", "shift-jis"][..],
+        &["purge", "--archive-read-encoding", "shift-jis"][..],
+        &["json", "generate", "--write-encoding", "shift-jis"][..],
+        &["json", "write", "--read-encoding", "shift-jis"][..],
+        &["json", "write", "--archive-read-encoding", "shift-jis"][..],
+        &["serde", "export", "json", "--read-encoding", "shift-jis"][..],
+        &["serde", "export", "json", "--write-encoding", "shift-jis"][..],
+        &["serde", "export", "json", "--archive-read-encoding", "shift-jis"][..],
+    ] {
+        let cli = parse_cli(&game, args);
+        assert!(reject_encoding_flags(&cli).is_err(), "{args:?}");
+    }
+
+    for args in [
+        &[
+            "read",
+            "--read-encoding",
+            "shift-jis",
+            "--archive-read-encoding",
+            "shift-jis",
+        ][..],
+        &["write", "--read-encoding", "shift-jis", "--write-encoding", "shift-jis"][..],
+        &[
+            "json",
+            "generate",
+            "--read-encoding",
+            "shift-jis",
+            "--archive-read-encoding",
+            "shift-jis",
+        ][..],
+        &["json", "write", "--write-encoding", "shift-jis"][..],
+    ] {
+        let cli = parse_cli(&game, args);
+        assert!(reject_encoding_flags(&cli).is_ok(), "{args:?}");
+    }
+}
+
+#[test]
+fn read_force_validates_markers_before_prompting() {
+    let root = tempdir().unwrap();
+    let game = mv_game(root.path());
+
+    let mut cli = parse_cli(&game, &["read", "-r", "force", "--line-separator", ""]);
+    let mut start = Instant::now();
+    let mut session = Session::new(&mut cli, &mut start).unwrap();
+    let Command::Read(args) = cli.command else {
+        unreachable!()
+    };
+
+    let err = session.execute_read(args, &b"N\n"[..]).unwrap_err();
+    assert!(!err.to_string().contains("Aborted"), "{err:#}");
+}
+
+#[test]
+fn read_encoding_utf8_matches_saved_default_utf8() {
+    let root = tempdir().unwrap();
+    let input = mv_game(root.path());
+    std::fs::write(
+        input.join("data/Items.json"),
+        r#"[null,{"id":1,"name":"Potion","description":"","note":""}]"#,
+    )
+    .unwrap();
+    let skip = "map,actors,armors,classes,commonevents,enemies,plugins,skills,states,system,troops,weapons";
+    let mut first_cli = parse_cli(&input, &["read", "-s", skip]);
+    let mut start = Instant::now();
+    let mut first = Session::new(&mut first_cli, &mut start).unwrap();
+    let Command::Read(first_args) = first_cli.command else {
+        unreachable!()
+    };
+    first.execute_read(first_args, std::io::empty()).unwrap();
+
+    let mut second_cli = parse_cli(&input, &["--read-encoding", "utf-8", "read", "-s", skip]);
+    let mut second = Session::new(&mut second_cli, &mut start).unwrap();
+    let Command::Read(second_args) = second_cli.command else {
+        unreachable!()
+    };
+    second.execute_read(second_args, std::io::empty()).unwrap();
+}
+
+#[test]
+fn reject_session_flags_blocks_global_flags_on_archive_and_asset() {
+    let root = tempdir().unwrap();
+    for (sub, args) in [
+        (
+            "archive",
+            ["--read-encoding", "shift-jis", "archive", "decrypt"].as_slice(),
+        ),
+        ("archive", ["--line-separator", ":", "archive", "decrypt"].as_slice()),
+        (
+            "asset",
+            ["--archive-read-encoding", "shift-jis", "asset", "decrypt"].as_slice(),
+        ),
+        ("asset", ["--comment-prefix", "##", "asset", "decrypt"].as_slice()),
+    ] {
+        let cli = parse_cli(root.path(), args);
+        assert!(reject_session_flags(&cli, sub).is_err(), "{sub}: {args:?}");
+    }
+    let clean = parse_cli(root.path(), &["archive", "decrypt"]);
+    assert!(reject_session_flags(&clean, "archive").is_ok());
+}
+
+#[test]
+fn rm2k_json_rejects_encoding_flags() {
+    let root = tempdir().unwrap();
+    let game = root.path().join("rm2k");
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::write(game.join("RPG_RT.ldb"), b"").unwrap();
+    std::fs::write(game.join("RPG_RT.lmt"), b"").unwrap();
+
+    for args in [
+        &["json", "generate", "--read-encoding", "shift-jis"][..],
+        &["json", "generate", "--archive-read-encoding", "shift-jis"][..],
+        &["json", "write", "--write-encoding", "windows-1251"][..],
+    ] {
+        let mut cli = parse_cli(&game, args);
+        let mut start = Instant::now();
+        let mut session = Session::new(&mut cli, &mut start).unwrap();
+        let Command::Json { subcommand } = cli.command else {
+            unreachable!()
+        };
+        assert!(session.execute_json(&subcommand).is_err(), "{args:?}");
+    }
+}
+
+#[test]
+fn archive_decrypt_rejects_empty_file_segments() {
+    for value in ["", "Data/Actors.rvdata2:"] {
+        assert!(
+            Cli::try_parse_from(["rvpacker-txt-rs", "archive", "decrypt", "-d", value]).is_err(),
+            "{value:?}"
+        );
+    }
 }

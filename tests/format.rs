@@ -1,7 +1,3 @@
-//! Parsing of the things around the translation files: `.rvpacker-ignore`
-//! sections, filenames, titles, and the enums that survive a round trip through
-//! their serialized forms.
-
 use rvpacker_txt_rs_lib::{
     DuplicateMode, EngineType, Error, FileFlags, Mode, RPGMFileType, core::Base, filter_other, get_ini_title,
     get_system_title, parse_ignore,
@@ -155,6 +151,14 @@ mod filenames {
         assert!(!RPGMFileType::Map.is_other());
         assert!(RPGMFileType::System.is_misc());
         assert!(RPGMFileType::Scripts.is_misc());
+        assert!(RPGMFileType::WolfMap.is_any_map());
+        assert!(RPGMFileType::WolfMap.is_main());
+        assert!(!RPGMFileType::WolfMap.is_other());
+        assert!(RPGMFileType::WolfCommonEvents.is_other());
+        assert!(RPGMFileType::WolfCommonEvents.is_main());
+        assert!(RPGMFileType::WolfDatabase.is_other());
+        assert!(RPGMFileType::WolfDatabase.is_main());
+        assert!(RPGMFileType::WolfSystem.is_misc());
     }
 
     #[test]
@@ -192,6 +196,15 @@ mod titles {
     fn a_longer_key_starting_with_the_name_is_not_the_title() {
         assert_eq!(get_ini_title(b"TitleFont=Arial\nTitle=Game\n").unwrap(), b"Game");
         assert!(matches!(get_ini_title(b"TitleFont=Arial\n"), Err(Error::NoTitle)));
+    }
+
+    #[test]
+    fn ini_titles_are_read_past_a_leading_bom() {
+        assert_eq!(get_ini_title(b"\xef\xbb\xbfTitle=Quest\n").unwrap(), b"Quest");
+        assert_eq!(
+            rvpacker_txt_rs_lib::core::get_ini_title_rm2k(b"\xef\xbb\xbfGameTitle=Quest\n").unwrap(),
+            b"Quest"
+        );
     }
 
     #[test]
@@ -323,7 +336,7 @@ fn base_and_processor_both_default_to_allow_duplicates() {
 }
 
 mod types {
-    //! The small parsers and converters of `types`: what a caller's strings, extensions and numbers turn into.
+    // The small parsers and converters of `types`: what a caller's strings, extensions and numbers turn into.
 
     use rvpacker_txt_rs_lib::{BaseFlags, DuplicateMode, EngineType, Error, FileFlags, RPGMFileType};
     use std::str::FromStr;
@@ -353,6 +366,10 @@ mod types {
             assert_eq!(EngineType::from_extension(extension), Some(EngineType::RM2K));
         }
 
+        for extension in ["mps", "MPS"] {
+            assert_eq!(EngineType::from_extension(extension), Some(EngineType::Wolf));
+        }
+
         assert_eq!(EngineType::from_extension("JSON"), Some(EngineType::MVMZ));
         assert_eq!(EngineType::from_extension("RXDATA"), Some(EngineType::XP));
         assert_eq!(EngineType::from_extension("txt"), None);
@@ -366,12 +383,19 @@ mod types {
         assert_eq!(EngineType::MVMZ.to_string(), "MV/MZ");
         assert_eq!(EngineType::XP.to_string(), "XP");
         assert_eq!(EngineType::RM2K.to_string(), "RPG Maker 2000/2003");
+        assert_eq!(EngineType::Wolf.to_string(), "Wolf RPG");
     }
 
     #[test]
     #[should_panic(expected = "RM2K")]
     fn rm2k_has_no_single_extension() {
         let _ = EngineType::RM2K.extension();
+    }
+
+    #[test]
+    #[should_panic(expected = "Wolf")]
+    fn wolf_has_no_single_extension() {
+        let _ = EngineType::Wolf.extension();
     }
 
     #[test]
@@ -431,8 +455,8 @@ mod types {
 }
 
 mod entity {
-    //! Reading single values out of a raw data file by path, and the RM2K entry
-    //! names a message code needs.
+    // Reading single values out of a raw data file by path, and the RM2K entry
+    // names a message code needs.
 
     use rvpacker_txt_rs_lib::{
         EngineType, Error,

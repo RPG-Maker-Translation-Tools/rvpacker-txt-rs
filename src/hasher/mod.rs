@@ -4,6 +4,16 @@
 //! shorter than 16 bytes, so for an input near the end of its allocation the read runs past the end of the input. The
 //! guard copies such a write into a 16-byte buffer first, so the read stays inside it. gxhash masks the bytes past the
 //! input, so the hash values don't change.
+//!
+//! [`content_hash`](crate::content_hash) fingerprints file contents, the same on every CPU and feature set.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{DuplicateMode, content_hash};
+//!
+//! let hash = content_hash(DuplicateMode::Allow, b"data");
+//! assert_eq!(hash, content_hash(DuplicateMode::Allow, b"data"));
+//! assert_ne!(hash, content_hash(DuplicateMode::Remove, b"data"));
+//! ```
 
 #[cfg(feature = "gxhash")]
 use gxhash::{GxBuildHasher, GxHasher};
@@ -41,7 +51,9 @@ impl Hasher for GuardedHasher {
         if bytes.len() < 16 {
             let mut buffer = [0u8; 16];
             buffer[..bytes.len()].copy_from_slice(bytes);
-            // gxhash reads all 16 bytes of `buffer`, which is in bounds, and masks the bytes past `bytes`.
+            // Copying into a 16-byte buffer prevents out-of-allocation page faults and MSan uninit reads, though
+            // passing `&buffer[..bytes.len()]` remains a known upstream `gxhash` 3.5.0 slice-provenance issue under
+            // Miri/strict borrow checkers.
             self.0.write(&buffer[..bytes.len()]);
         } else {
             self.0.write(bytes);
@@ -150,5 +162,4 @@ pub use rapidhash::{
 };
 
 #[cfg(all(test, feature = "gxhash"))]
-#[path = "hasher_tests.rs"]
 mod tests;

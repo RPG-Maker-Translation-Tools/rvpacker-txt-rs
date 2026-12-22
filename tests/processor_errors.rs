@@ -1,6 +1,3 @@
-//! How `Processor` reports and contains failures: errors name the file, a failed run leaves the hashes alone, and a
-//! write that can't land its output fails instead of leaving a half-written file.
-
 use rm2k::{engine::Engine, field::DbStr, rpg::enums::EventCommandCode as Code};
 use rvpacker_txt_rs_lib::{BaseFlags, EngineType, Error, FileFlags, Mode, Processor};
 use std::{
@@ -162,7 +159,7 @@ fn failure_names(mut processor: Processor, engine: EngineType, source: &Path, tr
 }
 
 #[test]
-#[allow(clippy::default_trait_access, reason = "The callee determines the options type.")]
+#[allow(clippy::default_trait_access)]
 fn every_unreadable_input_is_named() {
     let root = workspace("named");
     let rm2k = fixture("RM2K");
@@ -516,9 +513,9 @@ fn purge_with_create_ignore_rewrites_existing_ignore_when_nothing_new_is_purged(
 }
 
 mod threads {
-    //! `Processor` promises the same output on any number of threads. Maps are loaded in chunks of
-    //! `current_num_threads()`, so these use more maps than threads and a line shared between maps,
-    //! which makes the chunk boundaries and the duplicate removal order visible.
+    // `Processor` promises the same output on any number of threads. Maps are loaded in chunks of
+    // `current_num_threads()`, so these use more maps than threads and a line shared between maps,
+    // which makes the chunk boundaries and the duplicate removal order visible.
 
     use rvpacker_txt_rs_lib::{EngineType, FileFlags, Mode, Processor};
     use std::{
@@ -655,10 +652,6 @@ mod threads {
     }
 
     #[test]
-    #[allow(
-        clippy::assert_is_empty,
-        reason = "The assertion directly expresses the expected emptiness."
-    )]
     fn rm2k_maps_give_the_same_output_on_any_thread_count() {
         let single = rm2k_maps(1, "rm2k-one");
 
@@ -668,8 +661,8 @@ mod threads {
 }
 
 mod properties {
-    //! Properties of the public byte and text APIs: the save codec round-trips text, and the decoders never panic on input
-    //! they didn't write.
+    // Properties of the public byte and text APIs: the save codec round-trips text, and the decoders never panic on input
+    // they didn't write.
     use proptest::{collection::vec, prelude::*, sample::select, test_runner::Config as ProptestConfig};
     use rvpacker_txt_rs_lib::{json, save};
 

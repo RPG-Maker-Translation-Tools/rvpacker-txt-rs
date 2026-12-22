@@ -1,5 +1,25 @@
-//! This module provides functions for serializing/deserializing (exporting/importing)
-//! the translation text files into other structured formats.
+//! Exchange translation files with editors and spreadsheets.
+//!
+//! [`export_json`] and [`import_json`] are always available. For binary game data, see [`crate::json`].
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::serde::{export_json, import_json};
+//!
+//! let rows = "<!>ID<#>1\nExit<#>Salida<#>Salir";
+//! let json = export_json(rows)?;
+//! assert_eq!(import_json(&json)?, rows);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! Each other format has a Cargo feature with its own pair of functions:
+//!
+//! - `serde-csv`: `export_csv` and `import_csv`, one row per entry with a translation count and one column per variant.
+//! - `serde-xlsx`: `export_xlsx` and `import_xlsx`, the same columns on the first sheet, passed as workbook bytes.
+//! - `serde-xml`: `export_xml` and `import_xml`, an `<entries>` document.
+//! - `serde-yaml`: `export_yaml` and `import_yaml`, the same tagged comments and translations as JSON.
+//!
+//! Blank lines are lost on export. CSV export prefixes formula-like text with
+//! an apostrophe that import removes. XLSX stores cells as text.
 
 #[cfg(feature = "serde-xlsx")]
 use calamine::{Data, Reader as CalamineReader, Xlsx, open_workbook_from_rs};
@@ -13,9 +33,9 @@ use quick_xml::{
 #[cfg(feature = "serde-xlsx")]
 use rust_xlsxwriter::{Format, Workbook};
 
-use crate::{get_comment_prefix, get_line_separator};
+use crate::{get_comment_prefix, get_line_break, get_line_separator};
 use serde::{Deserialize, Serialize};
-use std::error::Error;
+use std::{borrow::Cow, error::Error};
 
 #[cfg(any(feature = "serde-xlsx", feature = "serde-xml"))]
 use std::io::Cursor;
@@ -34,7 +54,7 @@ enum Entry {
 /// `source{SEP}translation` row.
 fn parse_entries(content: &str) -> Vec<Entry> {
     let mut entries = Vec::new();
-    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let content = crate::strip_bom(content);
 
     let mut lines = content.split('\n').peekable();
     while let Some(raw_line) = lines.next() {
@@ -65,19 +85,42 @@ fn parse_entries(content: &str) -> Vec<Entry> {
     entries
 }
 
+/// `text` with each line break replaced by the break marker. A line break typed into a cell would otherwise split the
+/// row in the `.txt`. A lone `\r` inside a line is preserved; a trailing `\r` on a non-last entry becomes `\r\n` when
+/// joined with `\n` and is stripped by `parse_entries` on re-export.
+fn one_line(text: &str) -> Cow<'_, str> {
+    if text.contains('\n') {
+        Cow::Owned(text.replace("\r\n", get_line_break()).replace('\n', get_line_break()))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 fn entries_to_content(entries: &[Entry]) -> String {
-    let mut content = entries
-        .iter()
-        .map(|e| match e {
-            Entry::Comment { text } => text.clone(),
+    let sep = get_line_separator();
+    let capacity = entries.iter().fold(entries.len(), |acc, e| match e {
+        Entry::Comment { text } => acc + text.len(),
+        Entry::Translation { source, translations } => {
+            acc + source.len() + translations.iter().map(|t| sep.len() + t.len()).sum::<usize>()
+        }
+    });
+    let mut content = String::with_capacity(capacity);
+
+    for (index, entry) in entries.iter().enumerate() {
+        if index > 0 {
+            content.push('\n');
+        }
+        match entry {
+            Entry::Comment { text } => content.push_str(&one_line(text)),
             Entry::Translation { source, translations } => {
-                let mut parts = vec![source.clone()];
-                parts.extend(translations.iter().cloned());
-                parts.join(get_line_separator())
+                content.push_str(&one_line(source));
+                for translation in translations {
+                    content.push_str(sep);
+                    content.push_str(&one_line(translation));
+                }
             }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+        }
+    }
 
     // `parse_entries` takes a leading BOM for the file's own, so text that starts with one needs another before it.
     if content.starts_with('\u{feff}') {
@@ -97,6 +140,19 @@ fn max_translations(entries: &[Entry]) -> usize {
         })
         .max()
         .unwrap_or(0)
+}
+
+#[cfg(any(feature = "serde-csv", feature = "serde-xlsx"))]
+fn validate_tabular_header(
+    first: Option<&str>,
+    second: Option<&str>,
+    third: Option<&str>,
+) -> Result<(), Box<dyn Error>> {
+    if first == Some("type") && second == Some("source") && third == Some("translation_count") {
+        Ok(())
+    } else {
+        Err("missing or invalid header row; expected `type, source, translation_count`".into())
+    }
 }
 
 /// The header row shared by CSV and XLSX: the three fixed columns, then one `translation_N` per translation.
@@ -211,8 +267,9 @@ pub fn export_csv(content: &str) -> Result<String, Box<dyn Error>> {
     let header = header_names(max_t);
     wtr.write_record(&header)?;
 
+    let mut record = Vec::with_capacity(header.len());
     for entry in &entries {
-        let mut record = Vec::with_capacity(header.len());
+        record.clear();
         match entry {
             Entry::Comment { text } => {
                 record.push("comment".to_string());
@@ -237,11 +294,15 @@ pub fn export_csv(content: &str) -> Result<String, Box<dyn Error>> {
 ///
 /// # Errors
 ///
-/// Returns an error if a row can't be read as CSV, its `translation_count` isn't a number, it has a filled cell
-/// past that count, or it is a comment row with a filled translation cell.
+/// Returns an error if the header row is missing or invalid, a row can't be read as CSV, its `translation_count` isn't
+/// a number, it has a filled cell past that count, or it is a comment row with a filled translation cell.
 #[cfg(feature = "serde-csv")]
 pub fn import_csv(csv_content: &str) -> Result<String, Box<dyn Error>> {
+    // Strip a leading UTF-8 BOM (e.g., from Excel's "CSV UTF-8" export) before validating the header.
+    let csv_content = crate::strip_bom(csv_content);
     let mut rdr = csv::ReaderBuilder::new().from_reader(csv_content.as_bytes());
+    let headers = rdr.headers()?;
+    validate_tabular_header(headers.get(0), headers.get(1), headers.get(2))?;
     let mut entries = Vec::new();
 
     for result in rdr.records() {
@@ -259,12 +320,29 @@ pub fn import_csv(csv_content: &str) -> Result<String, Box<dyn Error>> {
     Ok(entries_to_content(&entries))
 }
 
+/// XLSX escapes a control character as `_xHHHH_`. `rust_xlsxwriter` protects a literal `_xHHHH_` from being read as one,
+/// but not a literal `_xHHHH` that the leading `_` of the next character's escape completes.
+#[cfg(feature = "serde-xlsx")]
+fn is_ambiguous_in_xlsx(text: &str) -> bool {
+    text.match_indices("_x").any(|(at, _)| {
+        text.as_bytes()
+            .get(at + 2..at + 6)
+            .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+            // The six bytes from `at` are ASCII, so `at + 6` is a character boundary.
+            && matches!(
+                text[at + 6..].chars().next(),
+                Some('\0'..='\u{8}' | '\u{b}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
+            )
+    })
+}
+
 /// XLSX schema: identical layout to CSV (see `export_csv`), written to sheet 1,
 /// row 0 = header, bold. Row order corresponds to entry order.
 ///
 /// # Errors
 ///
-/// Returns an error if the workbook can't be built or saved.
+/// Returns an error if a text holds `_x` and four hex digits followed by a carriage return or another control
+/// character, which XLSX can't store unchanged, or if the workbook can't be built or saved.
 #[cfg(feature = "serde-xlsx")]
 pub fn export_xlsx(content: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     let entries = parse_entries(content);
@@ -286,6 +364,20 @@ pub fn export_xlsx(content: &str) -> Result<Vec<u8>, Box<dyn Error>> {
 
     for (row_idx, entry) in entries.iter().enumerate() {
         let row = (row_idx + 1) as u32;
+        let ambiguous = match entry {
+            Entry::Comment { text } => is_ambiguous_in_xlsx(text),
+            Entry::Translation { source, translations } => {
+                is_ambiguous_in_xlsx(source) || translations.iter().any(|text| is_ambiguous_in_xlsx(text))
+            }
+        };
+        if ambiguous {
+            return Err(format!(
+                "row {} holds `_xHHHH` followed by a control character, which XLSX can't store unchanged",
+                row + 1
+            )
+            .into());
+        }
+
         match entry {
             Entry::Comment { text } => {
                 worksheet.write_string(row, 0, "comment")?;
@@ -310,9 +402,9 @@ pub fn export_xlsx(content: &str) -> Result<Vec<u8>, Box<dyn Error>> {
 ///
 /// # Errors
 ///
-/// Returns an error if `xlsx_bytes` isn't a readable workbook, it has no sheets, or a row holds a number, date, time,
-/// boolean or error value, has a `translation_count` that isn't a number, has a filled cell past that count, or is a comment
-/// row with a filled translation cell.
+/// Returns an error if `xlsx_bytes` isn't a readable workbook, it has no sheets, its header row is missing or invalid,
+/// or a row holds a number, date, time, boolean or error value, has a `translation_count` that isn't a number, has a
+/// filled cell past that count, or is a comment row with a filled translation cell.
 #[cfg(feature = "serde-xlsx")]
 pub fn import_xlsx(xlsx_bytes: &[u8]) -> Result<String, Box<dyn Error>> {
     let cursor = Cursor::new(xlsx_bytes);
@@ -323,8 +415,19 @@ pub fn import_xlsx(xlsx_bytes: &[u8]) -> Result<String, Box<dyn Error>> {
 
     let mut entries = Vec::new();
     let first_row = range.start().map_or(0, |(row, _)| row);
+    let mut rows = range.rows().enumerate();
+    let Some((_, header)) = rows.next() else {
+        return Err("missing header row".into());
+    };
+    let cell_str = |cell: Option<&Data>| cell.map(ToString::to_string);
+    let (h0, h1, h2) = (
+        cell_str(header.first()),
+        cell_str(header.get(1)),
+        cell_str(header.get(2)),
+    );
+    validate_tabular_header(h0.as_deref(), h1.as_deref(), h2.as_deref())?;
 
-    for (index, row) in range.rows().enumerate().skip(1) {
+    for (index, row) in rows {
         if row.is_empty() {
             continue;
         }
@@ -384,7 +487,7 @@ pub fn import_xlsx(xlsx_bytes: &[u8]) -> Result<String, Box<dyn Error>> {
 #[cfg(feature = "serde-xml")]
 pub fn export_xml(content: &str) -> Result<String, Box<dyn Error>> {
     let entries = parse_entries(content);
-    let mut writer = XmlWriter::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
+    let mut writer = XmlWriter::new_with_indent(Cursor::new(Vec::new()), ' ', 2);
 
     writer.write_event(Event::Start(BytesStart::new("entries")))?;
 
@@ -392,15 +495,20 @@ pub fn export_xml(content: &str) -> Result<String, Box<dyn Error>> {
         match entry {
             Entry::Comment { text } => {
                 writer.write_event(Event::Start(BytesStart::new("comment")))?;
-                // A CDATA section ends at the first `]]>`, so one inside the text is split across two sections.
-                let mut rest = text.as_str();
+                if text.contains('\r') {
+                    // XML 1.0 §2.11 normalizes literal `\r` in CDATA to `\n`, so emit escaped text instead.
+                    writer.write_event(Event::Text(BytesText::new(text)))?;
+                } else {
+                    // A CDATA section ends at the first `]]>`, so one inside the text is split across two sections.
+                    let mut rest = text.as_str();
 
-                while let Some(at) = rest.find("]]>") {
-                    writer.write_event(Event::CData(BytesCData::new(&rest[..at + 2])))?;
-                    rest = &rest[at + 2..];
+                    while let Some(at) = rest.find("]]>") {
+                        writer.write_event(Event::CData(BytesCData::new(&rest[..at + 2])))?;
+                        rest = &rest[at + 2..];
+                    }
+
+                    writer.write_event(Event::CData(BytesCData::new(rest)))?;
                 }
-
-                writer.write_event(Event::CData(BytesCData::new(rest)))?;
                 writer.write_event(Event::End(BytesEnd::new("comment")))?;
             }
             Entry::Translation { source, translations } => {
@@ -482,7 +590,7 @@ fn push_text(
 // Splitting this would only spread the parser's state over several functions.
 #[allow(clippy::too_many_lines)]
 pub fn import_xml(xml_content: &str) -> Result<String, Box<dyn Error>> {
-    let mut reader = XmlReader::from_str(xml_content);
+    let mut reader = XmlReader::from_str(crate::strip_bom(xml_content));
 
     let mut entries: Vec<Entry> = Vec::new();
     let mut buf = Vec::new();
@@ -642,7 +750,7 @@ pub fn export_json(content: &str) -> Result<String, Box<dyn Error>> {
 ///
 /// Returns an error if `json_content` doesn't match the entry schema.
 pub fn import_json(json_content: &str) -> Result<String, Box<dyn Error>> {
-    let entries: Vec<Entry> = serde_json::from_str(json_content.strip_prefix('\u{feff}').unwrap_or(json_content))?;
+    let entries: Vec<Entry> = serde_json::from_str(crate::strip_bom(json_content))?;
     Ok(entries_to_content(&entries))
 }
 
@@ -670,6 +778,7 @@ pub fn export_yaml(content: &str) -> Result<String, Box<dyn Error>> {
 /// Returns an error if `yaml_content` doesn't match the entry schema.
 #[cfg(feature = "serde-yaml")]
 pub fn import_yaml(yaml_content: &str) -> Result<String, Box<dyn Error>> {
-    let entries: Vec<Entry> = yaml_serde::from_str(yaml_content)?;
+    let content = crate::strip_bom(yaml_content);
+    let entries: Vec<Entry> = yaml_serde::from_str(content)?;
     Ok(entries_to_content(&entries))
 }

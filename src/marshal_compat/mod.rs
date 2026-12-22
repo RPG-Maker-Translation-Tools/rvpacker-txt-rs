@@ -13,6 +13,17 @@
 //! strings actually translated.
 //!
 //! Every mutation this crate performs is a scalar leaf replacement.
+//!
+//! The same calls serve XP, VX and VX Ace data:
+//!
+//! ```no_run
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let actors = std::fs::read("Data/Actors.rvdata2").unwrap();
+//! let mut base = Base::new(Mode::read(), EngineType::VXAce);
+//! let rows = base.process_other("Actors.rvdata2", &actors, None)?;
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
 
 use crate::json_doc::{JsonDoc, NodeId};
 use crate::types::EngineType;
@@ -33,10 +44,19 @@ pub enum RpgmData {
     Marshal(Arena<'static>),
 }
 
+#[allow(clippy::option_if_let_else)]
 pub fn load_marshal(bytes: &[u8], version: Option<marshal_rs::RubyVersion>) -> Result<Arena<'_>, ReadError> {
     match version {
         Some(version) => marshal_load_as(bytes, version),
         None => marshal_load(bytes),
+    }
+}
+
+#[allow(clippy::option_if_let_else)]
+pub fn load_marshal_many(bytes: &[u8], version: Option<marshal_rs::RubyVersion>) -> Result<Vec<Arena<'_>>, ReadError> {
+    match version {
+        Some(version) => marshal_rs::load_many_as(bytes, version),
+        None => marshal_rs::load_many(bytes),
     }
 }
 
@@ -94,7 +114,7 @@ pub enum Slot {
 }
 
 /// A cursor onto one value inside a loaded [`RpgmData`] - either a live
-/// `&mut serde_json::Value` node, or an `(arena, id)` pair into a Marshal
+/// `JsonDoc` node, or an `(arena, id)` pair into a Marshal
 /// `Arena` plus enough provenance ([`Slot`]) to overwrite its own slot.
 ///
 /// Navigation (`member`/`at`/`for_each_*`) takes `&mut self` uniformly, even
@@ -127,10 +147,7 @@ fn marshal_text_kind<'r>(arena: &'r Arena<'static>, id: ValueId) -> TextKind<'r>
     match v.kind() {
         Kind::Str | Kind::Bytes => {
             let bytes = v.as_bytes().unwrap_or_default();
-            match core::str::from_utf8(bytes) {
-                Ok(s) => TextKind::String(s),
-                Err(_) => TextKind::Bytes(bytes),
-            }
+            core::str::from_utf8(bytes).map_or(TextKind::Bytes(bytes), TextKind::String)
         }
         _ => TextKind::Other,
     }
@@ -198,10 +215,12 @@ impl Value<'_> {
     pub(crate) fn utf8_str(&self) -> Option<&str> {
         let text = self.as_str()?;
 
-        let declares_other = !text.is_ascii()
-            && self
-                .declared_encoding()
-                .is_some_and(|encoding| encoding != encoding_rs::UTF_8);
+        let declares_other = self.declared_encoding().is_some_and(|encoding| {
+            encoding == encoding_rs::ISO_2022_JP
+                || encoding == encoding_rs::UTF_16LE
+                || encoding == encoding_rs::UTF_16BE
+                || (!text.is_ascii() && encoding != encoding_rs::UTF_8)
+        });
 
         (!declares_other).then_some(text)
     }
@@ -226,22 +245,6 @@ impl Value<'_> {
         match self {
             Self::Json { .. } => None,
             Self::Marshal { arena, id, .. } => marshal_declared_encoding(&ValueRef::new(arena, *id)),
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn is_string(&self) -> bool {
-        match self {
-            Self::Json { doc, id } => doc.as_str(*id).is_some(),
-            Self::Marshal { arena, id, .. } => matches!(marshal_text_kind(arena, *id), TextKind::String(_)),
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn is_bytes(&self) -> bool {
-        match self {
-            Self::Json { .. } => false,
-            Self::Marshal { arena, id, .. } => matches!(marshal_text_kind(arena, *id), TextKind::Bytes(_)),
         }
     }
 
@@ -460,20 +463,21 @@ impl Value<'_> {
             }
             Self::Marshal { arena, id, .. } => {
                 let parent = *id;
-                let names: Vec<String> = ValueRef::new(arena, parent)
+                // Collect once: `f` may replace its own slot value, never the member list itself.
+                let members: Vec<(String, ValueId)> = ValueRef::new(arena, parent)
                     .members()
-                    .map(|(name, _)| String::from_utf8_lossy(name.strip_prefix(b"@").unwrap_or(name)).into_owned())
+                    .map(|(name, child)| {
+                        (
+                            String::from_utf8_lossy(name.strip_prefix(b"@").unwrap_or(name)).into_owned(),
+                            child.id(),
+                        )
+                    })
                     .collect();
 
-                for (index, name) in names.iter().enumerate() {
-                    // Re-read each time, in case `f` replaced an earlier member.
-                    let Some((_, child)) = ValueRef::new(arena, parent).members().nth(index) else {
-                        continue;
-                    };
-                    let child_id = child.id();
+                for (index, (name, child_id)) in members.iter().enumerate() {
                     let mut cursor = Value::Marshal {
                         arena,
-                        id: child_id,
+                        id: *child_id,
                         slot: Slot::Member { parent, index },
                     };
                     f(name, &mut cursor);
@@ -511,5 +515,4 @@ pub fn parse_rpgm_file(content: &[u8], engine_type: EngineType) -> Result<RpgmDa
 }
 
 #[cfg(test)]
-#[path = "marshal_compat_tests.rs"]
 mod tests;

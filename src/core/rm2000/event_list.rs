@@ -1,3 +1,15 @@
+//! Event commands of 2000/2003 maps and common events.
+//!
+//! `process_rm2k_commonevents` of [`Base`](crate::core::Base) walks them.
+//!
+//! ```no_run
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, Processor};
+//!
+//! let mut project = Processor::new(Mode::read());
+//! project.process(EngineType::RM2K, "Game", "Game/translation", None)?;
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::super::list::Walker;
 use super::{Base, string_is_only_symbols};
 use crate::Error;
@@ -24,6 +36,7 @@ impl Walker<'_> {
     pub(super) fn process_rm2k_event_list(&mut self, commands: &mut EventCommandList<'_>) -> Result<(), Error> {
         let mut dialogue_lines: SmallVec<[String; 4]> = SmallVec::with_capacity(4);
         let mut dialogue_line_indices: SmallVec<[usize; 4]> = SmallVec::with_capacity(4);
+        let mut replacements: Vec<(usize, Vec<u8>)> = Vec::new();
         let mut extra_lines = Vec::new();
 
         for index in 0..commands.0.len() {
@@ -32,7 +45,13 @@ impl Walker<'_> {
 
             // `SHOW_MESSAGE` opens a new box, so it ends the previous one even though both are dialogue.
             if (!is_dialogue || code == Code::SHOW_MESSAGE.0) && !dialogue_lines.is_empty() {
-                self.join_rm2k_dialogue_lines(commands, &dialogue_lines, &dialogue_line_indices, &mut extra_lines)?;
+                self.join_rm2k_dialogue_lines(
+                    commands,
+                    &dialogue_lines,
+                    &dialogue_line_indices,
+                    &mut replacements,
+                    &mut extra_lines,
+                )?;
                 dialogue_lines.clear();
                 dialogue_line_indices.clear();
             }
@@ -55,14 +74,14 @@ impl Walker<'_> {
             {
                 let text = self.decode_text(commands.0[index].string.as_bytes());
 
-                if text.trim().is_empty() || string_is_only_symbols(&text) {
+                if string_is_only_symbols(&text) {
                     continue;
                 }
 
                 if self.mode.is_write() {
                     if let Some(translated) = self.get_key(&text) {
                         let bytes = self.encode_text(&translated.translation);
-                        commands.0[index].string = DbStr::from_vec(bytes);
+                        replacements.push((index, bytes));
                     }
                 } else {
                     self.found.push(text);
@@ -71,7 +90,17 @@ impl Walker<'_> {
         }
 
         if !dialogue_lines.is_empty() {
-            self.join_rm2k_dialogue_lines(commands, &dialogue_lines, &dialogue_line_indices, &mut extra_lines)?;
+            self.join_rm2k_dialogue_lines(
+                commands,
+                &dialogue_lines,
+                &dialogue_line_indices,
+                &mut replacements,
+                &mut extra_lines,
+            )?;
+        }
+
+        for (index, bytes) in replacements {
+            commands.0[index].string = DbStr::from_vec(bytes);
         }
 
         if !extra_lines.is_empty() {
@@ -92,9 +121,10 @@ impl Walker<'_> {
 
     fn join_rm2k_dialogue_lines<'a>(
         &mut self,
-        commands: &mut EventCommandList<'a>,
+        commands: &EventCommandList<'a>,
         dialogue_lines: &[String],
         indices: &[usize],
+        replacements: &mut Vec<(usize, Vec<u8>)>,
         extra_lines: &mut Vec<(usize, EventCommand<'a>)>,
     ) -> Result<(), Error> {
         let joined = dialogue_lines.join("\n");
@@ -121,24 +151,36 @@ impl Walker<'_> {
             });
         }
 
+        let slots = if keep_blank_slots {
+            dialogue_lines.iter().filter(|s| !s.is_empty()).count()
+        } else {
+            indices.len()
+        };
+        let remaining = count.saturating_sub(slots);
+        if remaining > 0 && indices.len() + remaining > 4 {
+            return Err(Error::Rm2kDialogueTooLong {
+                lines: indices.len() + remaining,
+                source_text: joined,
+            });
+        }
+
+        let mut last_filled_index = None;
         for (&index, source) in indices.iter().zip(dialogue_lines) {
             if !keep_blank_slots || !source.is_empty() {
-                commands.0[index].string = DbStr::from_vec(self.encode_text(translated.next().unwrap_or(" ")));
+                replacements.push((index, self.encode_text(translated.next().unwrap_or(" "))));
+                last_filled_index = Some(index);
             }
         }
 
-        if let Some(&last_index) = indices.last() {
-            let indent = commands.0[last_index].indent;
-            let remaining = translated.clone().count();
-            if remaining > 0 && indices.len() + remaining > 4 {
-                return Err(Error::Rm2kDialogueTooLong {
-                    lines: indices.len() + remaining,
-                    source_text: joined,
-                });
-            }
+        if let Some(after_index) = if keep_blank_slots {
+            last_filled_index.or_else(|| indices.last().copied())
+        } else {
+            indices.last().copied()
+        } {
+            let indent = commands.0[after_index].indent;
             extra_lines.extend(translated.map(|line| {
                 (
-                    last_index,
+                    after_index,
                     EventCommand {
                         code: Code::SHOW_MESSAGE_2.0,
                         indent,

@@ -36,7 +36,17 @@ fn run(input: &[u8]) {
         return;
     };
 
-    let _ = (import_csv(text), import_xml(text), import_json(text), import_yaml(text));
+    let _ = (import_csv(text), import_xml(text), import_yaml(text));
+
+    // An import yields one line per entry, so a line break typed into a cell can't split a row.
+    if let Ok(entries) = serde_json::from_str::<Vec<serde_json::Value>>(text.strip_prefix('\u{feff}').unwrap_or(text))
+        && let Ok(imported) = import_json(text)
+    {
+        assert!(
+            imported.split('\n').count() == entries.len().max(1),
+            "import_json split an entry over several lines: {imported:?}"
+        );
+    }
 
     check("csv", text, export_csv, |s: &String| import_csv(s));
     check("xml", text, export_xml, |s: &String| import_xml(s));

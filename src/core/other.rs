@@ -1,8 +1,22 @@
+//! Database files: actors, items, common events and the rest.
+//!
+//! [`Base::process_other`] returns translation rows on read and purge, and the rebuilt file on write.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let items = br#"[null,{"id":1,"name":"Potion","description":"","note":""}]"#;
+//! let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+//! let rows = base.process_other("Items.json", items, None)?.expect("one item");
+//! assert!(std::str::from_utf8(rows.as_ref()).unwrap().contains("Potion<#>"));
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::{Base, parse_rpgm_file, string_is_only_symbols};
 use crate::{
     CommentPos, ProcessedData,
     marshal_compat::{RpgmData, Value},
-    types::{Error, RPGMFileType, Variable},
+    types::{Error, RPGMFileType},
 };
 use regex::Regex;
 use std::{borrow::Cow, sync::LazyLock};
@@ -82,6 +96,10 @@ impl Base {
         self.reset();
         self.initialize_translation(translation)?;
 
+        if self.mode.is_purge() {
+            return Ok(Some(self.finish_translation()));
+        }
+
         let mut data = match parsed {
             Some(data) => data,
             None => parse_rpgm_file(content, self.engine_type)?,
@@ -103,10 +121,6 @@ impl Base {
                 let missing_section = self.mode.is_write() && !self.translation.maps.contains_key(&id);
 
                 if self.get_translation_map(id).is_break() {
-                    if self.mode.is_purge() {
-                        processed = true;
-                    }
-
                     return;
                 }
 
@@ -198,19 +212,19 @@ impl Base {
     /// Returns whether any of its fields was translated.
     fn process_array(&mut self, array: &mut Value<'_>) -> bool {
         let variable_pairs = [
-            (self.labels.name, Variable::Name),
-            (self.labels.nickname, Variable::Nickname),
-            (self.labels.description, Variable::Description),
-            (self.labels.message1, Variable::Message1),
-            (self.labels.message2, Variable::Message2),
-            (self.labels.message3, Variable::Message3),
-            (self.labels.message4, Variable::Message4),
-            (self.labels.note, Variable::Note),
+            (self.labels.name, false),
+            (self.labels.nickname, false),
+            (self.labels.description, false),
+            (self.labels.message1, true),
+            (self.labels.message2, true),
+            (self.labels.message3, true),
+            (self.labels.message4, true),
+            (self.labels.note, false),
         ];
 
         let mut translated = false;
 
-        for (variable_label, variable_type) in variable_pairs {
+        for (variable_label, is_message) in variable_pairs {
             let Some(mut object) = array.member(variable_label) else {
                 continue;
             };
@@ -220,8 +234,7 @@ impl Base {
                     continue;
                 };
 
-                if variable_type.is_any_message() {
-                    let leading = &string[..string.len() - string.trim_start_matches([' ', '\t']).len()];
+                if is_message {
                     let canonical = super::text::canonical_newlines(&string);
                     let source = if canonical.contains('\n') {
                         Cow::Owned(canonical.split('\n').map(str::trim).collect::<Vec<_>>().join("\n"))
@@ -229,11 +242,27 @@ impl Base {
                         Cow::Borrowed(canonical.trim())
                     };
                     self.process_variable(&source).map(|translated| {
-                        if self.mode.is_write() && !leading.is_empty() && !translated.starts_with(leading) {
-                            format!("{leading}{translated}")
-                        } else {
-                            translated
+                        if !self.mode.is_write() {
+                            return translated;
                         }
+                        let translated = super::text::canonical_newlines(&translated);
+                        let mut out = String::with_capacity(translated.len() + 8);
+                        let mut src_iter = canonical.split('\n');
+                        for (index, tr_line) in translated.split('\n').enumerate() {
+                            if index > 0 {
+                                out.push('\n');
+                            }
+                            if let Some(src_line) = src_iter.next()
+                                && !tr_line.is_empty()
+                                && !tr_line.starts_with([' ', '\t'])
+                            {
+                                let leading =
+                                    &src_line[..src_line.len() - src_line.trim_start_matches([' ', '\t']).len()];
+                                out.push_str(leading);
+                            }
+                            out.push_str(tr_line);
+                        }
+                        out
                     })
                 } else {
                     self.process_variable(&string)

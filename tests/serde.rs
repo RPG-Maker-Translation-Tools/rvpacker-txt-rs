@@ -1,9 +1,3 @@
-//! Round trips through the `serde` module: a translation file exported to
-//! another format and imported back has to come out unchanged.
-//!
-//! The JSON schema is always available; the rest are behind their features, so
-//! this file only covers them under `--all-features`.
-
 use rvpacker_txt_rs_lib::{
     EngineType, FileFlags, Mode, Processor,
     serde::{export_json, import_json},
@@ -116,10 +110,6 @@ fn json_round_trips() {
 }
 
 #[test]
-#[allow(
-    clippy::assert_is_empty,
-    reason = "The assertion directly expresses the expected emptiness."
-)]
 fn the_json_export_is_valid_json() {
     let exported = export_json(&sample("items.txt")).expect("export failed");
     let value: serde_json::Value = serde_json::from_str(&exported).expect("not valid JSON");
@@ -366,10 +356,6 @@ fn xml_reads_direct_translation_element_without_translations_wrapper() {
 
 #[cfg(feature = "serde-xlsx")]
 #[test]
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
-)]
 fn xlsx_import_skips_blank_rows_between_entries() {
     use rvpacker_txt_rs_lib::serde::import_xlsx;
 
@@ -419,4 +405,166 @@ fn a_bom_that_starts_a_later_line_survives() {
 
     assert_eq!(first, second);
     assert!(first.ends_with("\u{feff}source"));
+}
+
+#[cfg(feature = "serde-xlsx")]
+#[test]
+fn xlsx_export_rejects_text_it_would_corrupt() {
+    use rvpacker_txt_rs_lib::serde::{export_xlsx, import_xlsx};
+
+    for text in ["_x000A\0", "_x000A\r", "a_x00e9\u{1b}b", "_x0041\u{ffff}"] {
+        assert!(export_xlsx(text).is_err(), "{text:?}");
+    }
+    for text in ["_x000A", "_x000A_", "_x000A\t", "_x00G0\0", "_x000\0", "a\0b"] {
+        let exported = export_xlsx(text).unwrap();
+        assert_eq!(import_xlsx(&exported).unwrap(), text, "{text:?}");
+    }
+}
+
+#[test]
+fn a_line_break_typed_into_a_cell_stays_in_its_row() {
+    let json = r#"[{"type":"translation","source":"Hello","translations":["line1\nline2"]}]"#;
+
+    assert_eq!(import_json(json).unwrap(), r"Hello<#>line1\#line2");
+}
+
+#[cfg(feature = "serde-csv")]
+#[test]
+fn csv_import_requires_expected_header_and_accepts_bom() {
+    use rvpacker_txt_rs_lib::serde::import_csv;
+
+    for bad in ["", "not a csv", "wrong,header,here\n", "translation,Hello,1,Hola\n"] {
+        assert!(import_csv(bad).is_err(), "{bad:?}");
+    }
+
+    let with_bom = "\u{feff}type,source,translation_count,translation_1\ntranslation,Hello,1,Hola\n";
+    assert_eq!(import_csv(with_bom).unwrap(), "Hello<#>Hola");
+}
+
+#[cfg(feature = "serde-xlsx")]
+#[test]
+fn xlsx_import_validates_header_cell_types_and_counts() {
+    use rvpacker_txt_rs_lib::serde::import_xlsx;
+
+    let save = |build: &dyn Fn(&mut rust_xlsxwriter::Worksheet)| {
+        let mut workbook = rust_xlsxwriter::Workbook::new();
+        let sheet = workbook.add_worksheet();
+        build(sheet);
+        workbook.save_to_buffer().unwrap()
+    };
+
+    // Empty sheet and headerless sheet.
+    assert!(import_xlsx(&save(&|_| {})).is_err());
+    assert!(
+        import_xlsx(&save(&|ws| {
+            ws.write_string(0, 0, "translation").unwrap();
+            ws.write_string(0, 1, "Hello").unwrap();
+            ws.write_string(0, 2, "1").unwrap();
+            ws.write_string(0, 3, "Hola").unwrap();
+        }))
+        .is_err()
+    );
+
+    let with_header = |build: &dyn Fn(&mut rust_xlsxwriter::Worksheet)| {
+        save(&|ws| {
+            for (col, name) in ["type", "source", "translation_count", "translation_1"]
+                .into_iter()
+                .enumerate()
+            {
+                ws.write_string(0, col as u16, name).unwrap();
+            }
+            build(ws);
+        })
+    };
+
+    // Non-text cells in text columns.
+    assert!(
+        import_xlsx(&with_header(&|ws| {
+            ws.write_string(1, 0, "translation").unwrap();
+            ws.write_number(1, 1, 42.0).unwrap();
+            ws.write_string(1, 2, "1").unwrap();
+            ws.write_string(1, 3, "x").unwrap();
+        }))
+        .is_err()
+    );
+    assert!(
+        import_xlsx(&with_header(&|ws| {
+            ws.write_string(1, 0, "translation").unwrap();
+            ws.write_string(1, 1, "Hello").unwrap();
+            ws.write_string(1, 2, "1").unwrap();
+            ws.write_boolean(1, 3, true).unwrap();
+        }))
+        .is_err()
+    );
+
+    // Comment row with a filled translation cell.
+    assert!(
+        import_xlsx(&with_header(&|ws| {
+            ws.write_string(1, 0, "comment").unwrap();
+            ws.write_string(1, 1, "<!> note").unwrap();
+            ws.write_string(1, 2, "0").unwrap();
+            ws.write_string(1, 3, "oops").unwrap();
+        }))
+        .is_err()
+    );
+
+    // `translation_count` greater than available cells.
+    assert!(
+        import_xlsx(&with_header(&|ws| {
+            ws.write_string(1, 0, "translation").unwrap();
+            ws.write_string(1, 1, "Hello").unwrap();
+            ws.write_string(1, 2, "5").unwrap();
+            ws.write_string(1, 3, "Hola").unwrap();
+        }))
+        .is_err()
+    );
+
+    // Filled cell past `translation_count`.
+    assert!(
+        import_xlsx(&with_header(&|ws| {
+            ws.write_string(1, 0, "translation").unwrap();
+            ws.write_string(1, 1, "Hello").unwrap();
+            ws.write_string(1, 2, "0").unwrap();
+            ws.write_string(1, 3, "extra").unwrap();
+        }))
+        .is_err()
+    );
+}
+
+#[cfg(feature = "serde-xml")]
+#[test]
+fn xml_import_rejects_stray_text_outside_elements() {
+    use rvpacker_txt_rs_lib::serde::import_xml;
+
+    let xml = r#"<entries>stray<entry type="comment"><text>note</text></entry></entries>"#;
+    assert!(import_xml(xml).is_err());
+}
+
+#[cfg(feature = "serde-xml")]
+#[test]
+fn xml_export_escapes_cr_in_comments() {
+    use rvpacker_txt_rs_lib::serde::{export_xml, import_xml};
+
+    let xml = export_xml("<!>note\rwith cr").unwrap();
+    assert!(!xml.contains("<![CDATA["), "{xml:?}");
+    assert!(!xml.contains('\r'), "{xml:?}");
+    assert_eq!(import_xml(&xml).unwrap(), "<!>note\rwith cr");
+}
+
+#[cfg(feature = "serde-xml")]
+#[test]
+fn xml_import_strips_leading_bom() {
+    use rvpacker_txt_rs_lib::serde::{export_xml, import_xml};
+
+    let xml = format!("\u{feff}{}", export_xml("Hello<#>Hola").unwrap());
+    assert_eq!(import_xml(&xml).unwrap(), "Hello<#>Hola");
+}
+
+#[cfg(feature = "serde-yaml")]
+#[test]
+fn yaml_import_strips_leading_bom() {
+    use rvpacker_txt_rs_lib::serde::import_yaml;
+
+    let yaml = "\u{feff}- type: comment\n  text: '<!>hi'\n";
+    assert_eq!(import_yaml(yaml).unwrap(), "<!>hi");
 }

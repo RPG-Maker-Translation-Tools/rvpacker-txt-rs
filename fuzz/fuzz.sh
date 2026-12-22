@@ -7,8 +7,7 @@
 # A run under 10 minutes is a smoke run: no AddressSanitizer build, instance or leak check, so it starts in half the time.
 #
 # Targets are the bins in fuzz/Cargo.toml. Any file is a valid seed: to keep a crash as a regression
-# test, copy it into fuzz/seeds/. The corpus maintains itself (fuzz/corpus.tar.gz, if there is one,
-# is a head start for an empty corpus). Everything generated goes to $FUZZ_WORK (default ~/.cache/fuzz/<repo>).
+# test, copy it into fuzz/seeds/. The corpus maintains itself (CI carries it between runs). Everything generated goes to $FUZZ_WORK (default ~/.cache/fuzz/<repo>).
 #
 # Dictionaries: fuzz/dict/rvpacker.dict for the translation format's markers, which the code finds by search rather than by
 # comparison, and one AFL++ writes from the constants compared in the code, rebuilt with each build.
@@ -57,7 +56,7 @@ target=${1:?usage: fuzz.sh setup | fuzz.sh <target> [seconds]}
 seconds=${2:-}
 smoke=$((${seconds:-0} > 0 && seconds < 600))
 jobs=${JOBS:-$(nproc)}
-triple=x86_64-unknown-linux-gnu
+triple=$(rustc -vV | awk '/^host:/ {print $2}')
 corpus=$work/corpus/$target
 out=$work/out/$target
 findings=$work/findings/$target
@@ -65,7 +64,8 @@ known=$work/known/$target
 memory=${MEMORY_MB:-2048}
 
 # Inputs stay within 4 KiB, which keeps fuzzing fast. If a seed is larger, one instance may grow them to its size.
-max_len=$(find "$fuzz/seeds" -type f ! -name '.*' -printf '%s\n' 2> /dev/null | sort -n | tail -n 1)
+max_len=0
+[[ ! -d $fuzz/seeds ]] || max_len=$(find "$fuzz/seeds" -type f ! -name '.*' -printf '%s\n' 2> /dev/null | sort -n | tail -n 1)
 max_len=$((${max_len:-0} < 4096 ? 4096 : max_len > 1048576 ? 1048576 : max_len))
 
 # C code in dependencies gets the same instrumentation as the Rust code.
@@ -87,7 +87,7 @@ dicts=(-x "$fuzz/dict/rvpacker.dict")
 if ((smoke)); then
     asan=$fast
 else
-    AFL_USE_ASAN=1 RUSTFLAGS=-Zsanitizer=address ASAN_OPTIONS=detect_leaks=0 build asan
+    AFL_USE_ASAN=1 RUSTFLAGS="${RUSTFLAGS:-} -Zsanitizer=address" ASAN_OPTIONS=detect_leaks=0 build asan
     asan=$work/asan/$triple/release/$target
 fi
 
@@ -108,7 +108,8 @@ check() {
     broken=$(replay "$1")
     [[ -n $broken ]] || return 0
     while IFS= read -r file; do
-        cp "$file" "$findings/"
+        rel=${file#"$1"/}
+        cp "$file" "$findings/${rel//\//-}"
     done <<< "$broken"
     first=${broken%%$'\n'*}
     ASAN_OPTIONS=detect_leaks=1:abort_on_error=1:max_allocation_size_mb=$memory timeout 60 "$asan" < "$first" || true
@@ -121,17 +122,21 @@ check() {
 [[ ! -d $fuzz/seeds ]] || check "$fuzz/seeds" seed
 # A smoke run has no ASan binary, so it can't tell whether an earlier finding is fixed.
 if ((!smoke)); then
-    fixed=$(comm -23 <(find "$known" -type f | sort) <(replay "$known" | sort))
+    fixed=$(comm -23 <(find "$known" -type f ! -name '.*' | sort) <(replay "$known" | sort))
     [[ -z $fixed ]] || xargs -d '\n' rm -f <<< "$fixed"
 fi
 check "$known" "earlier finding"
-if [[ -z $(ls -A "$corpus") && -f $fuzz/corpus.tar.gz ]]; then
-    tar -xzf "$fuzz/corpus.tar.gz" -C "$corpus"
+if [[ -d $fuzz/seeds ]]; then
+    while IFS= read -r -d '' seed; do
+        rel=${seed#"$fuzz/seeds"/}
+        cp -f "$seed" "$corpus/${rel//\//-}"
+    done < <(find "$fuzz/seeds" -type f ! -name '.*' -print0)
 fi
-find "$fuzz/seeds" -type f ! -name '.*' -exec cp -f -t "$corpus" {} + 2> /dev/null || true
 [[ -n $(ls -A "$corpus") ]] || echo seed > "$corpus/seed"
 
 export AFL_NO_UI=1 AFL_NO_AFFINITY=1 AFL_SKIP_CPUFREQ=1 AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1
+# afl-fuzz would skip a corpus entry that now crashes, and cmin would drop it: report it instead.
+export AFL_CRASHING_SEEDS_AS_NEW_CRASH=1
 # The corpus is a resumed one: its entries had CmpLog and full calibration in earlier runs.
 export AFL_CMPLOG_ONLY_NEW=1 AFL_FAST_CAL=1
 

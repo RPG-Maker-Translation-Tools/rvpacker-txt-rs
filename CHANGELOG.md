@@ -1,3 +1,53 @@
+## 20.1.0
+
+### Added
+
+- Added `try_set_markers` to report invalid markers without panicking.
+- RM2K `process_rm2k_skills` and `process_rm2k_items` now extract and write EasyRPG custom battle messages.
+
+### Changed
+
+- `Mode::Purge` in `Processor` and `Base` no longer reads or requires source game files.
+- `Append` accepts a missing `.rvpacker-ignore` and skips loading unchanged database translations, unused maps, and skipped maps.
+- `RPGMFileType::is_other`, `is_main`, and `is_any_map` now include the corresponding Wolf RPG variants.
+- `string_is_only_symbols` now skips non-ASCII whitespace such as full-width spaces (`U+3000`).
+
+### Fixed
+
+- **Scripts & plugins:**
+  - Empty scripts and plugins no longer steal a same-named non-empty section's ID on `write` or `append`.
+  - Ruby script extraction now treats interpolation sequences as literal text in double quotes and matches `=begin`/`=end` only at column 0 followed by whitespace or end-of-line (even with quotes on `=end`).
+  - VX Ace `encode_scripts_for` now tags legacy-encoded script names with `write_encoding`, and `Base::decode_scripts` honors declared body encodings on fallback.
+  - `plugins.js` parsing now skips JS comments containing `=` or `]` before `[` (preserving them on write-back) and ignores `//`/`/*` inside string literals.
+- **Maps, messages & encodings:**
+  - Appending to a map without `map_events` preserves existing `<!>EVENT ID/NAME/POS` headers without mutating `Base::map_events`, and unvisited maps no longer lose translated display-name metadata on `append`.
+  - Unscoped map lines starting with `\0<event_id>\0` stay unscoped on `append` and `purge`, and legacy blank-line fallback no longer steals an active dialogue's translation.
+  - Marshal `MapInfos` entries mapped to `nil` are treated as unused maps, and `ISO-2022-JP`-tagged Marshal strings decode properly even when 7-bit ASCII.
+  - Multiline `message1..4` writes preserve per-line leading indentation and keep blank translated lines empty.
+  - Identity-translation write suppression now checks differing read/write encodings on Wolf RPG and avoids rewriting unchanged map display names.
+  - `Error::UnmappableText` no longer reports a Wolf RPG Editor 2.x hint for non-Wolf `Shift_JIS` errors.
+  - `get_ini_title` and `get_ini_title_rm2k` strip a leading UTF-8 BOM, and concurrent marker setter calls no longer lose updates.
+- **RM2K & Wolf RPG:**
+  - RM2K strict writes reject `BadMagic` headers, check the 4-line dialogue limit before mutating commands, report `RPG_RT.ldb` on `Error::UnmappableText`, and skip re-serializing unchanged maps.
+  - Empty RM2K database lists and empty Wolf RPG files rewrite `.txt` output on `append` with `BaseFlags::SkipObsolete`.
+  - Wolf RPG preserves skipped empty sections on `append` with `SkipObsolete`, skips directory symlinks during map discovery, bounds malformed `.project` allocations, keeps non-ASCII 2.x map names UTF-8, decodes 2.x sound-asset paths with the active read encoding, preserves lone `\r` line breaks without doubling `\r` in CRLF, and no longer drops player-facing text ending in asset extensions.
+- **JSON, Serde & Saves:**
+  - `json::write` rejects `EngineType::Wolf` with `Error::UnsupportedEngine`, preserves trailing `\r` in LF-exported Ruby scripts, and no longer creates empty output directories when input cannot be read; `json::generate_file` checks `Scripts`/`Save` prefixes on the file name only.
+  - `json::write_rm2k` matches `RPG_RT.ldb.json`/`RPG_RT.lmt.json` case-insensitively, ignores same-named directories, and reports the actual matched filename on error.
+  - Deeply nested RPG Maker JSON data and saves write back without hitting recursion limits.
+  - `serde::import_csv`, `import_xml`, and `import_yaml` strip a leading UTF-8 BOM; CSV/XLSX imports validate header rows, and XLSX export rejects text it would corrupt (`_xHHHH` + control char).
+  - `save::get_save_summary` skips `nil` entries in `Game_Party.@actors`.
+
+### CLI
+
+- RM2K `write` saves translated game titles into `output/RPG_RT.ini` (stripping a leading UTF-8 BOM) when `--use-ini-title` was used on `read`.
+- Rejects changes to saved markers, duplicate mode, or `read_encoding` unless rebuilding with `read -r force`, and rejects enabling `--map-events` on a plain `read` over existing files.
+- `read --read-encoding utf-8` matches default UTF-8 metadata, and `read -r force-append` no longer prompts with a destructive-overwrite warning.
+- `archive` and `asset` reject unsupported global format/encoding flags; `json generate`/`json write` on RM2K reject inapplicable encoding flags and ignore unreadable `.rvpacker-metadata`.
+- `archive decrypt -d` rejects empty file entries; `archive encrypt` validates input directories before prompting, prompts on dangling symlinks, refuses to overwrite `<output>.tmp`, and resolves nested `--additional-encrypt-dirs` case-insensitively on Unix.
+- `asset extract-key` validates `System.json`'s `encryptionKey` (rejecting empty or malformed keys), shares 256 KiB capped prefix reads with `asset decrypt`, and batch `asset` processing runs in deterministic sorted order.
+- `serde export` converts all files before writing atomically, avoiding partial exports on error.
+
 ## 20.0.0
 
 ### Breaking

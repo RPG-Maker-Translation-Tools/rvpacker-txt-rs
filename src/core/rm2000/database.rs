@@ -1,3 +1,17 @@
+//! The lists and terms of the 2000/2003 database `RPG_RT.ldb`.
+//!
+//! [`Base`](crate::core::Base) has a `process_rm2k_*` method per list, and `process_rm2k_terms`.
+//!
+//! ```
+//! use rm2k::{Engine, LcfStruct, rpg::Terms};
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let mut terms = Terms::defaults(Engine::R2K);
+//! let mut base = Base::new(Mode::read(), EngineType::RM2K);
+//! base.process_rm2k_terms(&mut terms, None)?;
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::{super::RM2K_GAME_TITLE_ID, Base, Cow};
 use crate::{
     CommentPos, ProcessedData,
@@ -23,7 +37,8 @@ rm2k_entity_pass!(
     process_rm2k_skills,
     RPGMFileType::Rm2kSkills,
     Skill<'_>,
-    { name, description, using_message1, using_message2 }
+    { name, description, using_message1, using_message2 },
+    easyrpg_msg { easyrpg_battle2k3_message }
 );
 
 rm2k_entity_pass!(
@@ -31,7 +46,8 @@ rm2k_entity_pass!(
     process_rm2k_items,
     RPGMFileType::Rm2kItems,
     Item<'_>,
-    { name, description }
+    { name, description },
+    easyrpg_msg { easyrpg_using_message }
 );
 
 rm2k_entity_pass!(
@@ -86,7 +102,7 @@ impl Base {
             RPGMFileType::Rm2kTroops,
             list,
             translation,
-            |troop| troop.id as u32,
+            |troop| troop.id,
             |troop| troop.name.as_bytes(),
             |base, troop| {
                 for page in troop.pages.iter_mut() {
@@ -117,7 +133,7 @@ impl Base {
             RPGMFileType::Rm2kCommonEvents,
             list,
             translation,
-            |event| event.id as u32,
+            |event| event.id,
             |event| event.name.as_bytes(),
             |base, event| {
                 if !event.event_commands.0.is_empty() {

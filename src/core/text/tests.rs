@@ -34,3 +34,10 @@ fn push_entries_writes_nonempty_and_skips_empty_entries() {
     push_entries(&mut empty_out, "", &TranslationEntry::default());
     assert_eq!(empty_out, b"");
 }
+
+#[test]
+fn string_is_only_symbols_treats_non_ascii_whitespace_as_whitespace() {
+    assert!(string_is_only_symbols("\u{3000}\u{3000}"));
+    assert!(string_is_only_symbols("\u{3000}...\u{3000}"));
+    assert!(!string_is_only_symbols("\u{3000}あ\u{3000}"));
+}

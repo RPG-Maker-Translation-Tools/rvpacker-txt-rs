@@ -1,10 +1,3 @@
-//! End-to-end lifecycles over the bundled default projects, one per engine.
-//!
-//! `tests/RM*` are stock RPG Maker projects, so between them they cover every
-//! kind of extractable data the library knows about. Each test drives
-//! [`Processor`] the way a CLI would - through the filesystem - into a scratch
-//! directory under `target/lifecycle`, and never writes inside the fixtures.
-
 use rvpacker_txt_rs_lib::{
     BaseFlags, DuplicateMode, EngineType, FileFlags, Mode, Processor, RPGMFileType, get_ini_title,
 };
@@ -1366,4 +1359,40 @@ engines! {
     vxace => ("RMVXACE", "Data", EngineType::VXAce, false, true),
     vx => ("RMVX", "Data", EngineType::VX, false, true),
     xp => ("RMXP", "Data", EngineType::XP, false, true),
+}
+
+#[test]
+fn unused_map_change_does_not_hash_or_rewrite_maps_txt_on_allow_append() {
+    let root = workspace("unused-map-no-rewrite");
+    let data = root.join("data");
+    let tr = root.join("translation");
+    create_dir_all(&data).unwrap();
+    write(data.join("MapInfos.json"), br#"[null,{"id":1,"name":"M1","order":1}]"#).unwrap();
+    write(
+        data.join("Map001.json"),
+        br#"{"displayName":"","events":[null,{"id":1,"name":"E1","x":0,"y":0,"pages":[{"list":[{"code":401,"indent":0,"parameters":["Hi"]}]}]}]}"#,
+    )
+    .unwrap();
+    write(data.join("Map002.json"), br#"{"displayName":"","events":[]}"#).unwrap();
+
+    let mut first = Processor::new(Mode::read());
+    first.duplicate_mode = DuplicateMode::Allow;
+    first.file_flags = FileFlags::Map;
+    first.process(EngineType::MVMZ, &data, &tr, None).unwrap();
+    assert!(!first.hashes.contains_key("map002"));
+
+    let sentinel = format!("{}\n<!>SENTINEL\n", read_to_string(tr.join("maps.txt")).unwrap());
+    write(tr.join("maps.txt"), &sentinel).unwrap();
+    write(data.join("Map002.json"), br#"{"displayName":"CHANGED","events":[]}"#).unwrap();
+
+    let mut second = Processor::new(Mode::Read {
+        append: true,
+        force: false,
+    });
+    second.duplicate_mode = DuplicateMode::Allow;
+    second.file_flags = FileFlags::Map;
+    second.hashes = first.hashes;
+    second.process(EngineType::MVMZ, &data, &tr, None).unwrap();
+    assert!(!second.hashes.contains_key("map002"));
+    assert_eq!(read_to_string(tr.join("maps.txt")).unwrap(), sentinel);
 }

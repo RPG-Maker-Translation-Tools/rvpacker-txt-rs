@@ -1,15 +1,31 @@
-#![allow(
-    clippy::match_same_arms,
-    reason = "Separate arms keep the corresponding format variants visible."
-)]
+//! Choose which files [`crate::Processor`] should translate and how to handle repeated text.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{DuplicateMode, EngineType, FileFlags, Mode, Processor};
+//!
+//! let engine = EngineType::from_extension("rvdata2");
+//! assert_eq!(engine, Some(EngineType::VXAce));
+//!
+//! let mut project = Processor::new(Mode::read());
+//! project.file_flags = FileFlags::Map | FileFlags::CommonEvents;
+//! project.duplicate_mode = DuplicateMode::Allow;
+//! project.map_events = true; // Allow different translations in each map event.
+//! ```
+//!
+//! Keep the same [`DuplicateMode`] on write. [`BaseFlags`] controls ignore lists and
+//! obsolete translations. [`RPGMFileType`] identifies a file kind when skipping entries.
+//!
+//! [`crate::core::Base`] returns [`ProcessedData`] for in-memory work.
+//! [`Error::innermost`] exposes the cause of a failure inside a file.
+
 use crate::{get_line_separator, get_map_display_name_comment_prefix, get_map_order_comment, get_name_comment};
 use bitflags::bitflags;
 use indexmap::{IndexMap, IndexSet};
 use num_enum::{FromPrimitive, IntoPrimitive, TryFromPrimitive};
 use serde::{Deserialize, Serialize, Serializer};
 use smallvec::SmallVec;
-use std::{borrow::Cow, convert::Infallible, hash::BuildHasher, io, ops::Deref, path::PathBuf, str::FromStr};
-use strum::{Display, EnumIs, EnumIter, IntoStaticStr, VariantNames};
+use std::{borrow::Cow, convert::Infallible, io, ops::Deref, path::PathBuf, str::FromStr};
+use strum::{Display, EnumIs, EnumIter, IntoStaticStr};
 use thiserror::Error;
 
 pub use crate::hasher::{FastBuildHasher, HashMap, HashMapExt, HashSet, HashSetExt};
@@ -44,7 +60,7 @@ pub(crate) type TranslationMap = IndexMapGx<Cow<'static, str>, TranslationEntry>
 ///
 /// 324, 320 - Some used in-game line. (**probably NEWER ENGINES ONLY!**)
 #[derive(Clone, Copy, EnumIs, FromPrimitive)]
-#[repr(u16)]
+#[repr(u32)]
 pub(crate) enum Code {
     Dialogue = 401,
     DialogueStart = 101,
@@ -56,7 +72,7 @@ pub(crate) enum Code {
     Misc2 = 324,
     Shop = 655,
     /// The speaker name of an MZ 101 command. Not a command code of its own.
-    Speaker = u16::MAX,
+    Speaker = u32::MAX,
     #[num_enum(default)]
     Bad = 0,
 }
@@ -68,25 +84,6 @@ impl Code {
 
     pub const fn is_any_dialogue(self) -> bool {
         matches!(self, Self::Dialogue | Self::DialogueStart | Self::Credit)
-    }
-}
-
-#[derive(Clone, Copy, EnumIs)]
-#[repr(u8)]
-pub(crate) enum Variable {
-    Name,
-    Nickname,
-    Description,
-    Message1,
-    Message2,
-    Message3,
-    Message4,
-    Note,
-}
-
-impl Variable {
-    pub const fn is_any_message(self) -> bool {
-        matches!(self, Self::Message1 | Self::Message2 | Self::Message3 | Self::Message4)
     }
 }
 
@@ -313,6 +310,8 @@ impl RPGMFileType {
                 | Self::Rm2kCommonEvents
                 | Self::Rm2kStates
                 | Self::Rm2kBattleCommands
+                | Self::WolfCommonEvents
+                | Self::WolfDatabase
         )
     }
 
@@ -322,9 +321,14 @@ impl RPGMFileType {
         self.is_any_map() || self.is_other()
     }
 
-    /// Whether this is a map file, for either engine family.
+    /// Whether this is a map file, for any engine family.
     #[must_use]
     pub const fn is_any_map(self) -> bool {
+        matches!(self, Self::Map | Self::Rm2kMap | Self::WolfMap)
+    }
+
+    /// Whether this is an RPG Maker map file (2000 through MZ), excluding Wolf RPG Editor maps.
+    pub(crate) const fn is_rpgm_map(self) -> bool {
         matches!(self, Self::Map | Self::Rm2kMap)
     }
 
@@ -337,6 +341,7 @@ impl RPGMFileType {
         )
     }
 
+    #[allow(clippy::match_same_arms)]
     pub(crate) const fn txt_filename(self) -> &'static str {
         match self {
             Self::Invalid => "invalid.txt",
@@ -404,26 +409,6 @@ impl FromStr for RPGMFileType {
     }
 }
 
-pub(crate) trait IndexSetExt {
-    fn with_capacity(capacity: usize) -> Self;
-}
-
-impl<K, S: BuildHasher + Default> IndexSetExt for IndexSet<K, S> {
-    fn with_capacity(capacity: usize) -> Self {
-        Self::with_capacity_and_hasher(capacity, S::default())
-    }
-}
-
-pub(crate) trait IndexMapExt {
-    fn with_capacity(capacity: usize) -> Self;
-}
-
-impl<K, V, S: BuildHasher + Default> IndexMapExt for IndexMap<K, V, S> {
-    fn with_capacity(capacity: usize) -> Self {
-        Self::with_capacity_and_hasher(capacity, S::default())
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TranslationEntry {
     pub comments: Vec<Cow<'static, str>>,
@@ -442,6 +427,9 @@ impl Deref for TranslationEntry {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// Invalid translation-file markers.
+    #[error("{0}")]
+    InvalidMarker(&'static str),
     /// A file couldn't be read or written. Holds the path.
     #[error("{0}: IO error occurred: {1}")]
     Io(PathBuf, io::Error),
@@ -527,7 +515,7 @@ pub enum Error {
     },
     /// Translated text has characters the write encoding cannot represent, which would be written as `&#1234;` instead.
     /// `file` is empty until the processor that knows which file was being written fills it in.
-    #[error("Text{} cannot be written in {encoding}: \"{text}\". {}", if .file.is_empty() { String::new() } else { format!(" in {}", .file) }, if *.encoding == "Shift_JIS" { "Remove the characters Shift_JIS doesn't have: Wolf RPG Editor 2.x games can't show them in any encoding." } else { "Use UTF-8 as the write encoding, or a codepage that has all of its characters." })]
+    #[error("Text{} cannot be written in {encoding}: \"{text}\". Use UTF-8 as the write encoding, or a codepage that has all of its characters.", if .file.is_empty() { String::new() } else { format!(" in {}", .file) })]
     UnmappableText {
         /// The encoding the text was to be written in.
         encoding: &'static str,
@@ -625,9 +613,8 @@ impl Serialize for Error {
 /// - `force` overwrites files that already exist and, with `append`, bypasses
 ///   the hash check. A plain read without `force` leaves an existing translation
 ///   file alone.
-#[derive(Clone, Copy, Debug, Deserialize, EnumIs, Serialize, VariantNames)]
+#[derive(Clone, Copy, Debug, Deserialize, EnumIs, Serialize)]
 #[serde(into = "u8", try_from = "u8")]
-#[strum(serialize_all = "lowercase")]
 #[repr(u8)]
 pub enum Mode {
     /// Extract text from the game's files into `.txt` files.
@@ -751,10 +738,9 @@ impl FromStr for Mode {
 }
 
 #[derive(
-    Debug, Default, Clone, Copy, EnumIs, TryFromPrimitive, IntoPrimitive, Deserialize, Serialize, VariantNames,
+    Debug, Default, Clone, Copy, PartialEq, Eq, EnumIs, TryFromPrimitive, IntoPrimitive, Deserialize, Serialize,
 )]
 #[serde(into = "u8", try_from = "u8")]
-#[strum(serialize_all = "lowercase")]
 #[repr(u8)]
 /// Sets, what to do with duplicates. Works only for map and other files.
 ///
@@ -808,18 +794,28 @@ pub enum EngineType {
 impl EngineType {
     /// The engine a data file's extension belongs to, or [`None`] for an extension no engine uses.
     ///
-    /// `json` maps to [`EngineType::MVMZ`] and `lmu`/`ldb`/`lmt` to [`EngineType::RM2K`]. The Ruby Marshal extensions are
-    /// distinct per engine. Other extensions, including `.txt`, return [`None`].
+    /// `json` maps to [`EngineType::MVMZ`], `lmu`/`ldb`/`lmt` to [`EngineType::RM2K`], and `mps` to
+    /// [`EngineType::Wolf`]. The Ruby Marshal extensions are distinct per engine. Other extensions, including `.txt`,
+    /// return [`None`].
     #[must_use]
-    pub fn from_extension(extension: &str) -> Option<Self> {
-        match extension.to_ascii_lowercase().as_str() {
-            "json" => Some(Self::MVMZ),
-            "rxdata" => Some(Self::XP),
-            "rvdata" => Some(Self::VX),
-            "rvdata2" => Some(Self::VXAce),
-            "lmu" | "ldb" | "lmt" => Some(Self::RM2K),
-            "mps" => Some(Self::Wolf),
-            _ => None,
+    pub const fn from_extension(extension: &str) -> Option<Self> {
+        if extension.eq_ignore_ascii_case("json") {
+            Some(Self::MVMZ)
+        } else if extension.eq_ignore_ascii_case("rxdata") {
+            Some(Self::XP)
+        } else if extension.eq_ignore_ascii_case("rvdata") {
+            Some(Self::VX)
+        } else if extension.eq_ignore_ascii_case("rvdata2") {
+            Some(Self::VXAce)
+        } else if extension.eq_ignore_ascii_case("lmu")
+            || extension.eq_ignore_ascii_case("ldb")
+            || extension.eq_ignore_ascii_case("lmt")
+        {
+            Some(Self::RM2K)
+        } else if extension.eq_ignore_ascii_case("mps") {
+            Some(Self::Wolf)
+        } else {
+            None
         }
     }
 
@@ -840,9 +836,10 @@ impl EngineType {
     ///
     /// # Panics
     ///
-    /// Panics for [`EngineType::RM2K`], whose files (`RPG_RT.ldb`/`.lmt`/`.lmu`)
-    /// don't follow the "one extension per entity file" convention the other
-    /// engines use - rm2k projects are routed through their own filesystem logic
+    /// Panics for [`EngineType::RM2K`] and [`EngineType::Wolf`], whose files
+    /// (`RPG_RT.ldb`/`.lmt`/`.lmu` and Wolf's mixed database/map files) don't
+    /// follow the "one extension per entity file" convention the other engines
+    /// use - those projects are routed through their own filesystem logic
     /// instead of this method.
     #[must_use]
     pub fn extension(self) -> &'static str {
@@ -922,7 +919,7 @@ bitflags! {
         /// `Scripts.ext`/`plugins.js` file.
         const Scripts = 1 << 12;
 
-        /// Terms, game title and RPG Maker 2003 battle commands. Only meaningful for [`EngineType::RM2K`].
+        /// Terms, game title and RPG Maker 2003 battle commands for [`EngineType::RM2K`], and databases for [`EngineType::Wolf`].
         const Database = 1 << 13;
     }
 }
@@ -956,6 +953,7 @@ impl FromStr for FileFlags {
     /// [`RPGMFileType::Rm2k*`](RPGMFileType) variant instead), and RM2K files
     /// don't reach [`RPGMFileType::from_str`]'s first-three-bytes filename
     /// matching, since `RPG_RT.ldb` bundles every kind into one file.
+    #[allow(clippy::match_same_arms)]
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         if s.eq_ignore_ascii_case("database") {
             return Ok(Self::Database);

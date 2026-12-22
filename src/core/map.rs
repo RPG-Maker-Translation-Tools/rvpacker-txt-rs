@@ -1,3 +1,22 @@
+//! Maps, which share one `maps.txt`.
+//!
+//! Call [`Base::begin_maps`], then [`Base::process_map`] per map, then [`Base::finish_maps`].
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let infos = br#"[null,{"id":1,"name":"Town","order":1}]"#;
+//! let map = br#"{"displayName":"","events":[null,{"id":1,"pages":[{"list":[
+//!     {"code":401,"indent":0,"parameters":["Hello!"]},{"code":0,"indent":0,"parameters":[]}]}]}]}"#;
+//!
+//! let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+//! base.begin_maps(infos, None)?;
+//! base.process_map("Map001.json", map)?;
+//! let rows = base.finish_maps();
+//! assert!(std::str::from_utf8(rows.as_ref()).unwrap().contains("Hello!<#>"));
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::{
     Base, CustomReplace, DISPLAY_NAME_POS, FlushedLines, TranslationLine,
     base::Accumulated,
@@ -52,11 +71,17 @@ impl Base {
     pub fn begin_maps(&mut self, mapinfos: &[u8], translation: Option<&str>) -> Result<(), Error> {
         self.reset();
         self.file_type = RPGMFileType::Map;
+        if self.mode.is_purge() {
+            return self.initialize_translation(translation);
+        }
         self.mapinfos = Some(parse_rpgm_file(mapinfos, self.engine_type)?);
 
         if let Some(RpgmData::Marshal(arena)) = &self.mapinfos {
             for (key, info) in ValueRef::root(arena).entries() {
-                if let Some(id) = key.as_i64().and_then(|id| u32::try_from(id).ok()) {
+                if !info.is_nil()
+                // TODO: This is probably not needed
+                    && let Some(id) = key.as_i64().and_then(|id| u32::try_from(id).ok())
+                {
                     // The first entry wins, as the linear search it replaces found it first.
                     self.mapinfo_ids.entry(id).or_insert_with(|| info.id());
                 }
@@ -152,17 +177,20 @@ impl Base {
         })
     }
 
-    /// Whether [`Base::process_parsed_map`] will get as far as parsing map `id`, so a caller parsing maps ahead of
-    /// time can skip the rest. Read-only, so it can be asked from several threads at once.
-    pub(crate) fn map_needs_parse(&self, id: u32) -> bool {
+    pub(crate) fn map_needs_work(&self, id: u32) -> bool {
         !self.mode.is_purge()
-            && !self.is_map_unused(id)
             && !self.map_unwritable(id)
             && !self.skip_maps.contains(&id)
             && !self
                 .skip_events
                 .get(&self.file_type)
                 .is_some_and(|ids| ids.contains(&id))
+    }
+
+    /// Whether [`Base::process_parsed_map`] will get as far as parsing map `id`, so a caller parsing maps ahead of
+    /// time can skip the rest. Read-only, so it can be asked from several threads at once.
+    pub(crate) fn map_needs_parse(&self, id: u32) -> bool {
+        !self.is_map_unused(id) && self.map_needs_work(id)
     }
 
     /// [`Base::process_map`] for a map that may already be parsed and walked: `prepared` is `content` parsed and
@@ -175,7 +203,15 @@ impl Base {
         content: &[u8],
         prepared: Option<(RpgmData, MapWalk)>,
     ) -> Result<Option<RpgmData>, Error> {
-        if self.file_type != RPGMFileType::Map || self.mapinfos.is_none() {
+        if self.file_type != RPGMFileType::Map {
+            return Err(Error::MapsNotBegun);
+        }
+
+        if self.mode.is_purge() {
+            return Ok(None);
+        }
+
+        if self.mapinfos.is_none() {
             return Err(Error::MapsNotBegun);
         }
 
@@ -183,7 +219,7 @@ impl Base {
             return Ok(None);
         }
 
-        if self.get_translation_map(id).is_break() || self.map_unwritable(id) {
+        if self.map_unwritable(id) || self.get_translation_map(id).is_break() {
             return Ok(None);
         }
 
@@ -199,8 +235,6 @@ impl Base {
         if let Some(error) = walk.decode_error.take() {
             return Err(error);
         }
-
-        Self::take_decode_error()?;
 
         if self.mode.is_write() && !walk.display_name_patched && walk.lookup_hits == 0 {
             return Ok(None);
@@ -257,7 +291,9 @@ impl Base {
         {
             match self.splitter.split(display_name_comment_line, true) {
                 TranslationLine::Split { source, translation } if source == canonical_newlines(&display_name) => {
-                    if let Some(mut field) = map_data.root().member(self.labels.display_name) {
+                    if self.should_write_translation(&display_name, &translation)
+                        && let Some(mut field) = map_data.root().member(self.labels.display_name)
+                    {
                         display_name_patched = true;
                         self.write_translated(&mut field, translation.into_owned());
                     }
@@ -294,7 +330,7 @@ impl Base {
                     }
 
                     // Read before borrowing `pages` out of the same event; only reads record headers.
-                    let event_metadata = (self.map_events && !self.mode.is_write()).then(|| {
+                    let event_metadata = (self.effective_map_events() && !self.mode.is_write()).then(|| {
                         (
                             event_id,
                             event
@@ -348,6 +384,10 @@ impl Base {
             visited,
             ..
         } = walk;
+
+        if !visited {
+            return Ok(false);
+        }
 
         if self.mode.is_read() {
             let map_order = self.get_map_order(id).to_string();

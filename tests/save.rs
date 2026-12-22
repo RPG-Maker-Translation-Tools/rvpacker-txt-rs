@@ -1,11 +1,3 @@
-#![allow(
-    clippy::assert_is_empty,
-    reason = "The assertion directly expresses the expected emptiness."
-)]
-#![allow(
-    clippy::similar_names,
-    reason = "Names reflect the corresponding format fields or test cases."
-)]
 use rvpacker_txt_rs_lib::{
     EngineType, Error,
     save::{dump, get_save_summary, load},
@@ -263,6 +255,7 @@ fn a_damaged_mvmz_payload_is_invalid() {
 
 #[test]
 #[cfg_attr(miri, ignore = "hundreds of thousands of bytes or more take Miri hours")]
+#[allow(clippy::similar_names)]
 fn mz_save_rejects_decompressed_payload_exceeding_limit() {
     use std::io::Write;
 
@@ -280,8 +273,8 @@ fn mz_save_rejects_decompressed_payload_exceeding_limit() {
 }
 
 mod rm2k {
-    //! RM2K/2003 save summaries (`SaveNN.lsd`). The saves are built here with rm2k-lib's own writer, so no game file is needed:
-    //! a save holding only the magic header loads with every field at its default, and the test sets the fields it reads.
+    // RM2K/2003 save summaries (`SaveNN.lsd`). The saves are built here with rm2k-lib's own writer, so no game file is needed:
+    // a save holding only the magic header loads with every field at its default, and the test sets the fields it reads.
 
     use rm2k::{
         engine::{Engine, SaveOpt},
@@ -431,4 +424,17 @@ mod rm2k {
             Err(Error::InvalidText { .. })
         ));
     }
+}
+
+#[test]
+fn marshal_save_skips_nil_party_members() {
+    // `Game_Party` with `@actors = [nil]` must not fabricate actor 0.
+    let mut party = vec![0x04, 0x08, b'o', b':', 10 + 5];
+    party.extend_from_slice(b"Game_Party");
+    party.extend_from_slice(&[6, b':', 7 + 5]);
+    party.extend_from_slice(b"@actors");
+    party.extend_from_slice(&[b'[', 6, b'0']);
+    let summary = get_save_summary(&party, EngineType::XP, None).unwrap();
+    assert!(summary.party.is_empty(), "{:?}", summary.party);
+    assert!(summary.actors.is_empty(), "{:?}", summary.actors);
 }

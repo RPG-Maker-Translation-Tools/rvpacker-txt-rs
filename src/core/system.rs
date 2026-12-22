@@ -1,3 +1,17 @@
+//! System settings, vocabulary and the game title.
+//!
+//! [`Base::process_system`] takes `System.json` or `System.r*data`.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let system = br#"{"gameTitle":"Quest","currencyUnit":"Gold"}"#;
+//! let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+//! let rows = base.process_system(system, None)?.expect("some text");
+//! assert!(std::str::from_utf8(rows.as_ref()).unwrap().contains("Quest"));
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::{Base, SYSTEM_GAME_TITLE_ID, parse_rpgm_file};
 use crate::{
     CommentPos, ProcessedData,
@@ -71,6 +85,10 @@ impl Base {
         self.file_type = RPGMFileType::System;
         self.initialize_translation(translation)?;
 
+        if self.mode.is_purge() {
+            return Ok(Some(self.finish_translation()));
+        }
+
         let mut data = parse_rpgm_file(content, self.engine_type)?;
         let mut processed = false;
 
@@ -90,9 +108,7 @@ impl Base {
             let id = entry_id as u32 + 1;
 
             if self.get_translation_map(id).is_break() {
-                if self.mode.is_purge() {
-                    processed = true;
-                } else if self.mode.is_write()
+                if self.mode.is_write()
                     && id == SYSTEM_GAME_TITLE_ID
                     && !self.game_title.is_empty()
                     && !self
@@ -147,7 +163,7 @@ impl Base {
 
         Self::take_decode_error()?;
 
-        if !processed {
+        if !processed && (self.mode.is_write() || self.mode.is_default()) {
             return Ok(None);
         }
 
@@ -164,7 +180,7 @@ impl Base {
                 value.for_each_member_mut(|_, value| self.process_value(value));
             } else if value.is_container() {
                 value.for_each_element_mut(0, |value| self.process_value(value));
-            } else if value.is_bytes() || value.is_string() {
+            } else {
                 self.process_value(value);
             }
         });

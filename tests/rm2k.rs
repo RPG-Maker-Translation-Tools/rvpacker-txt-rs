@@ -1,13 +1,3 @@
-//! End-to-end lifecycle test for RM2K support, against `tests/RM2K` - a real
-//! RPG Maker 2000 project's `RPG_RT.ldb`, `RPG_RT.lmt` and `Map*.lmu` files
-//! (the game/graphics/audio assets `process_rm2k` never touches are left out),
-//! the same shape [`tests/lifecycle.rs`] uses for the other engines.
-
-#![allow(clippy::default_trait_access, reason = "The callee determines the options type.")]
-#![allow(
-    clippy::option_if_let_else,
-    reason = "Explicit branches keep the operation readable."
-)]
 use rm2k::{
     engine::Engine,
     field::DbStr,
@@ -492,6 +482,7 @@ fn an_untranslated_database_write_leaves_previous_output_alone() {
 }
 
 #[test]
+#[allow(clippy::default_trait_access)]
 fn a_database_with_a_cut_off_chunk_can_be_exported_but_not_rebuilt() {
     use rm2k::{field::LcfStruct, rpg::Database};
 
@@ -532,6 +523,7 @@ fn a_database_with_a_cut_off_chunk_can_be_exported_but_not_rebuilt() {
 }
 
 #[test]
+#[allow(clippy::default_trait_access)]
 fn rpg_maker_2003_battle_command_names_round_trip() {
     use rm2k::{
         field::LcfStruct,
@@ -694,6 +686,7 @@ fn an_rm2k_purge_drops_untranslated_rows_and_remembers_them() {
 }
 
 /// The fixture's second map reduced to one event holding a single page with `commands`.
+#[allow(clippy::default_trait_access)]
 fn map_with(commands: &[(i32, &[u8])]) -> Vec<u8> {
     let bytes = read(source_dir().join("Map0002.lmu")).unwrap();
     let loaded = rm2k::file::load_map(&bytes).unwrap();
@@ -775,6 +768,152 @@ fn a_message_row_without_blank_lines_cannot_overflow_the_box() {
 }
 
 #[test]
+fn rm2k_dialogue_too_long_leaves_event_commands_unchanged() {
+    use rm2k::{
+        Engine, LcfStruct,
+        field::{DbStr, List},
+        raw::{EventCommand, EventCommandList},
+        rpg::CommonEvent,
+    };
+
+    let assert_unchanged = |commands: &[(i32, &[u8])], translation: &str| {
+        let mut ce = CommonEvent::defaults(Engine::R2K);
+        ce.id = 1;
+        ce.name = DbStr::from_vec(b"CE1".to_vec());
+        ce.event_commands = EventCommandList(
+            commands
+                .iter()
+                .map(|&(code, bytes)| EventCommand {
+                    code,
+                    indent: 0,
+                    string: DbStr::from_vec(bytes.to_vec()),
+                    parameters: vec![],
+                })
+                .collect(),
+        );
+        let mut events = List(vec![ce]);
+        let mut writer = Base::new(Mode::Write, EngineType::RM2K);
+        let err = writer
+            .process_rm2k_commonevents(&mut events, Some(translation))
+            .err()
+            .expect("should reject 5-line dialogue");
+        assert!(matches!(err, Error::Rm2kDialogueTooLong { lines: 5, .. }), "{err:?}");
+        let actual: Vec<&[u8]> = events.0[0]
+            .event_commands
+            .0
+            .iter()
+            .map(|cmd| cmd.string.as_bytes())
+            .collect();
+        let expected: Vec<&[u8]> = commands.iter().map(|&(_, bytes)| bytes).collect();
+        assert_eq!(actual, expected);
+    };
+
+    assert_unchanged(
+        &[
+            (Code::SHOW_MESSAGE.0, b"Hello"),
+            (Code::SHOW_MESSAGE_2.0, b""),
+            (Code::SHOW_MESSAGE_2.0, b"World"),
+        ],
+        "<!>ID<#>1\nHello\\#World<#>1\\#2\\#3\\#4\n",
+    );
+    assert_unchanged(
+        &[(Code::SHOW_MESSAGE.0, b"First"), (Code::SHOW_MESSAGE.0, b"Second")],
+        "<!>ID<#>1\n<!>NAME<#>CE1\nFirst<#>TranslatedFirst\nSecond<#>L1\\#L2\\#L3\\#L4\\#L5\n",
+    );
+}
+
+#[test]
+fn rm2k_identity_translation_does_not_rewrite_database() {
+    use rm2k::{
+        Engine, LcfStruct,
+        field::{DbStr, List},
+        rpg::{Actor, Database},
+    };
+
+    let dir = workspace("rm2k-identity-no-rewrite");
+    let source = dir.join("game");
+    let tr_dir = dir.join("translation");
+    let out = dir.join("out");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&tr_dir).unwrap();
+
+    let mut actor = Actor::defaults(Engine::R2K);
+    actor.id = 1;
+    actor.name = DbStr::from_vec(b"Hero".to_vec());
+    let mut db = Database::defaults(Engine::R2K);
+    db.actors = List(vec![actor]);
+    let mut raw_ldb = Vec::new();
+    rm2k::file::save_database(&db, &mut raw_ldb, Engine::R2K, rm2k::engine::SaveOpt::default(), &[]).unwrap();
+    std::fs::write(source.join("RPG_RT.ldb"), raw_ldb).unwrap();
+    std::fs::write(tr_dir.join("actors.txt"), "<!>ID<#>1\nHero<#>Hero\n").unwrap();
+
+    let mut processor = Processor::new(Mode::Write);
+    processor.file_flags = FileFlags::Actors;
+    processor
+        .process(EngineType::RM2K, &source, &tr_dir, Some(&out))
+        .unwrap();
+    assert!(!out.join("RPG_RT.ldb").exists());
+}
+
+#[test]
+fn process_rm2k_map_handles_different_tree_maps_without_panicking() {
+    use rm2k::{
+        Engine, LcfStruct,
+        field::DbStr,
+        rpg::{MapInfo, TreeMap},
+    };
+
+    let map = map_with(&[(Code::SHOW_MESSAGE.0, b"Hello")]);
+    let mut tree_a = TreeMap::defaults(Engine::R2K);
+    for idx in 0..=5 {
+        let mut info = MapInfo::defaults(Engine::R2K);
+        info.id = if idx == 5 { 1 } else { idx + 10 };
+        info.name = DbStr::from_vec(b"A".to_vec());
+        tree_a.maps.push(info);
+    }
+    let mut tree_b = TreeMap::defaults(Engine::R2K);
+    let mut info = MapInfo::defaults(Engine::R2K);
+    info.id = 2;
+    info.name = DbStr::from_vec(b"B".to_vec());
+    tree_b.maps.push(info);
+
+    let mut base = Base::new(Mode::read(), EngineType::RM2K);
+    base.begin_rm2k_maps(None).unwrap();
+    base.process_rm2k_map("Map0001.lmu", &map, &tree_a).unwrap();
+    base.process_rm2k_map("Map0002.lmu", &map, &tree_b).unwrap();
+    let output = String::from_utf8(base.finish_rm2k_maps().as_ref().to_vec()).unwrap();
+    assert!(output.contains("<!>NAME<#>A"), "{output:?}");
+    assert!(output.contains("<!>NAME<#>B"), "{output:?}");
+}
+
+#[test]
+fn rm2k_unmappable_text_reports_database_filename() {
+    let dir = workspace("unmappable-ldb-name");
+    let tr = dir.join("translation");
+    let out = dir.join("output");
+    std::fs::copy(source_dir().join("RPG_RT.ldb"), dir.join("RPG_RT.ldb")).unwrap();
+    std::fs::copy(source_dir().join("RPG_RT.lmt"), dir.join("RPG_RT.lmt")).unwrap();
+
+    let mut reader = Processor::new(Mode::read());
+    reader.file_flags = FileFlags::Actors;
+    reader.read_encoding = Some(encoding_rs::WINDOWS_1252);
+    reader.process(EngineType::RM2K, &dir, &tr, None).unwrap();
+
+    let actors = read_to_string(tr.join("actors.txt")).unwrap();
+    std::fs::write(tr.join("actors.txt"), actors.replacen("<#>\n", "<#>😀\n", 1)).unwrap();
+
+    let mut writer = Processor::new(Mode::Write);
+    writer.file_flags = FileFlags::Actors;
+    writer.read_encoding = Some(encoding_rs::WINDOWS_1252);
+    writer.write_encoding = Some(encoding_rs::SHIFT_JIS);
+    let err = writer.process(EngineType::RM2K, &dir, &tr, Some(&out)).unwrap_err();
+    assert!(
+        matches!(err.innermost(), Error::UnmappableText { file, .. } if file == "RPG_RT.ldb"),
+        "{err:?}"
+    );
+}
+
+#[test]
 fn only_maps_with_something_to_write_are_written() {
     let translation = "<!>ID<#>2\nHello<#>Salut\n<!>ID<#>3\nHello<#>Coucou\n<!>ID<#>999\nHello<#>Salut";
     let map = map_with(&[(Code::SHOW_MESSAGE.0, b"Hello")]);
@@ -836,10 +975,6 @@ fn process_rm2k_map_without_begin_rm2k_maps_fails() {
 }
 
 #[test]
-#[allow(
-    clippy::manual_let_else,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 fn undecodable_tree_map_name_names_rpg_rt_lmt() {
     let raw_tree = read(source_dir().join("RPG_RT.lmt")).unwrap();
     let mut tree = rm2k::file::load_tree_map(&raw_tree).unwrap();
@@ -855,9 +990,8 @@ fn undecodable_tree_map_name_names_rpg_rt_lmt() {
     let map = map_with(&[(Code::SHOW_MESSAGE.0, b"Hello")]);
     let mut base = Base::new(Mode::read(), EngineType::RM2K);
     base.begin_rm2k_maps(None).unwrap();
-    let err = match base.process_rm2k_map("Map0002.lmu", &map, &tree.value) {
-        Ok(_) => panic!("expected Error::InFile for RPG_RT.lmt, got Ok"),
-        Err(err) => err,
+    let Err(err) = base.process_rm2k_map("Map0002.lmu", &map, &tree.value) else {
+        panic!("expected Error::InFile for RPG_RT.lmt, got Ok");
     };
 
     assert!(
@@ -867,6 +1001,8 @@ fn undecodable_tree_map_name_names_rpg_rt_lmt() {
 }
 
 #[test]
+#[allow(clippy::option_if_let_else)]
+#[allow(clippy::default_trait_access)]
 fn processor_handles_rm2k_2000_database_without_battle_commands() {
     let root = workspace("rm2k_2000_db");
     let (source, translation, output) = (root.join("source"), root.join("translation"), root.join("output"));
@@ -918,6 +1054,15 @@ fn processor_handles_rm2k_2000_database_without_battle_commands() {
     let rebuilt_bytes = read(output.join("RPG_RT.ldb")).unwrap();
     let rebuilt = rm2k::file::load_database(&rebuilt_bytes).unwrap();
     assert_eq!(rebuilt.value.system.ldb_id, 2000);
+    assert!(
+        rebuilt
+            .value
+            .actors
+            .0
+            .iter()
+            .any(|actor| actor.name.as_bytes().starts_with(b"TR ")),
+        "expected translated actor name in rebuilt database"
+    );
 }
 
 #[test]
@@ -952,8 +1097,8 @@ fn rm2k_whitespace_only_choice_option_is_skipped_on_read() {
 }
 
 mod hero_names {
-    //! `Change Hero Name` and `Change Hero Title` each carry one string the player sees, so they are read and written back
-    //! like a choice option.
+    // `Change Hero Name` and `Change Hero Title` each carry one string the player sees, so they are read and written back
+    // like a choice option.
 
     use rm2k::{
         engine::Engine,
@@ -1060,9 +1205,9 @@ Opening<#>One\#\#Three",
 }
 
 mod map_shared {
-    //! An RM2K/2003 map whose only text is shared with an earlier map (with duplicates removed) must still be written with its
-    //! translations, as the MV/MZ and other-file cases are. Map 3 here is written from map 2's bytes, so every line of it is
-    //! shared with map 2's section.
+    // An RM2K/2003 map whose only text is shared with an earlier map (with duplicates removed) must still be written with its
+    // translations, as the MV/MZ and other-file cases are. Map 3 here is written from map 2's bytes, so every line of it is
+    // shared with map 2's section.
 
     use encoding_rs::WINDOWS_1252;
     use rm2k::{engine::Engine, file::load_database, file::load_tree_map};
@@ -1147,7 +1292,7 @@ mod map_shared {
 }
 
 mod options {
-    //! `Processor`'s per-entry options reach RPG Maker 2000/2003 too.
+    // `Processor`'s per-entry options reach RPG Maker 2000/2003 too.
 
     use rvpacker_txt_rs_lib::{EngineType, FileFlags, Mode, Processor, RPGMFileType};
     use std::{
@@ -1218,8 +1363,8 @@ mod options {
 }
 
 mod shared {
-    //! With duplicates removed, an RM2K entity whose name is shared with an earlier entity has no section of its own, and
-    //! must still be translated through that section, as the other file kinds are.
+    // With duplicates removed, an RM2K entity whose name is shared with an earlier entity has no section of its own, and
+    // must still be translated through that section, as the other file kinds are.
 
     use rm2k::{field::DbStr, file::load_database, rpg::Database};
     use rvpacker_txt_rs_lib::{DuplicateMode, EngineType, Mode, core::Base};
@@ -1501,4 +1646,245 @@ fn empty_rm2k_map_in_tree_emits_no_section() {
     let maps = read_to_string(translation.join("maps.txt")).unwrap();
     assert!(maps.contains("<!>ID<#>2"), "{maps}");
     assert!(!maps.contains("<!>ID<#>1"), "empty map emitted a section:\n{maps}");
+}
+
+#[test]
+fn rm2k_strict_write_rejects_bad_magic_header() {
+    let root = workspace("rm2k_bad_magic_write");
+    let source = root.join("game");
+    let translation = root.join("translation");
+    let output = root.join("output");
+    create_dir_all(&source).unwrap();
+    create_dir_all(&translation).unwrap();
+
+    let mut ldb = std::fs::read(source_dir().join("RPG_RT.ldb")).unwrap();
+    assert_eq!(&ldb[1..12], b"LcfDataBase");
+    ldb[4..12].copy_from_slice(b"WrongMag");
+    std::fs::write(source.join("RPG_RT.ldb"), &ldb).unwrap();
+    std::fs::write(translation.join("actors.txt"), "<!>ID<#>1\nA<#>B\n").unwrap();
+
+    let mut processor = Processor {
+        mode: Mode::Write,
+        file_flags: FileFlags::Actors,
+        ..Default::default()
+    };
+    assert!(
+        processor
+            .process(EngineType::RM2K, &source, &translation, Some(&output))
+            .is_err()
+    );
+}
+
+#[test]
+fn rm2k_empty_list_rewrites_on_append_with_skip_obsolete() {
+    let mut base = Base::new(
+        Mode::Read {
+            append: true,
+            force: true,
+        },
+        EngineType::RM2K,
+    );
+    base.flags = BaseFlags::SkipObsolete;
+    let out = base
+        .process_rm2k_actors(&mut rm2k::field::List(Vec::new()), Some("<!>ID<#>1\nOld<#>Viejo"))
+        .unwrap()
+        .expect("empty RM2K list should rewrite on append with SkipObsolete");
+    assert!(out.as_ref().is_empty(), "{:?}", String::from_utf8_lossy(out.as_ref()));
+}
+
+#[test]
+fn rm2k_extracts_and_writes_easyrpg_skill_and_item_messages() {
+    use rm2k::field::LcfStruct;
+
+    let mut skill = rm2k::rpg::Skill::defaults(Engine::R2K);
+    skill.id = 1;
+    skill.name = b"Fire".as_slice().into();
+    skill.easyrpg_battle2k3_message = b"casts a spell!".as_slice().into();
+
+    let mut default_skill = rm2k::rpg::Skill::defaults(Engine::R2K);
+    default_skill.id = 2;
+    default_skill.name = b"Ice".as_slice().into();
+    default_skill.easyrpg_battle2k3_message = b"default_message".as_slice().into();
+
+    let mut skills = rm2k::field::List(vec![skill, default_skill]);
+    let mut base = Base::new(Mode::read(), EngineType::RM2K);
+    let s_txt = String::from_utf8(
+        base.process_rm2k_skills(&mut skills, None)
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(s_txt.contains("casts a spell!<#>"), "{s_txt}");
+    assert!(!s_txt.contains("default_message"), "{s_txt}");
+
+    let mut item = rm2k::rpg::Item::defaults(Engine::R2K);
+    item.id = 1;
+    item.name = b"Potion".as_slice().into();
+    item.easyrpg_using_message = b"drinks it!".as_slice().into();
+
+    let mut items = rm2k::field::List(vec![item]);
+    let i_txt = String::from_utf8(
+        base.process_rm2k_items(&mut items, None)
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(i_txt.contains("drinks it!<#>"), "{i_txt}");
+
+    let s_tr = s_txt.replace("casts a spell!<#>", "casts a spell!<#>lanza un hechizo!");
+    let i_tr = i_txt.replace("drinks it!<#>", "drinks it!<#>lo bebe!");
+    base.mode = Mode::Write;
+    base.process_rm2k_skills(&mut skills, Some(&s_tr)).unwrap();
+    base.process_rm2k_items(&mut items, Some(&i_tr)).unwrap();
+    assert_eq!(skills.0[0].easyrpg_battle2k3_message.as_bytes(), b"lanza un hechizo!");
+    assert_eq!(items.0[0].easyrpg_using_message.as_bytes(), b"lo bebe!");
+}
+
+#[test]
+fn rm2k_troops_round_trip() {
+    use rm2k::field::LcfStruct;
+
+    let mut troop = rm2k::rpg::Troop::defaults(Engine::R2K);
+    troop.id = 1;
+    troop.name = b"Slimes".as_slice().into();
+    let mut page = rm2k::rpg::TroopPage::defaults(Engine::R2K);
+    page.id = 1;
+    page.event_commands = EventCommandList(vec![EventCommand {
+        code: Code::SHOW_MESSAGE.0,
+        indent: 0,
+        string: DbStr::from_bytes(b"Ambush!"),
+        parameters: Vec::new(),
+    }]);
+    troop.pages.0.push(page);
+
+    let mut troops = rm2k::field::List(vec![troop]);
+    let mut base = Base::new(Mode::read(), EngineType::RM2K);
+    let txt = String::from_utf8(
+        base.process_rm2k_troops(&mut troops, None)
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(txt.contains("Ambush!<#>"), "{txt}");
+
+    let tr = txt.replace("Ambush!<#>", "Ambush!<#>Emboscada!");
+    base.mode = Mode::Write;
+    base.process_rm2k_troops(&mut troops, Some(&tr)).unwrap();
+    assert_eq!(
+        troops.0[0].pages.0[0].event_commands.0[0].string.as_bytes(),
+        b"Emboscada!"
+    );
+}
+
+#[test]
+fn rm2k_write_respects_per_event_scoping() {
+    let map_bytes = read(source_dir().join("Map0001.lmu")).unwrap();
+    let tree_bytes = read(source_dir().join("RPG_RT.lmt")).unwrap();
+    let mut loaded = rm2k::file::load_map(&map_bytes).unwrap();
+    loaded.value.events.0.clear();
+    for (id, name) in [(1, b"Ev1".as_slice()), (2, b"Ev2".as_slice())] {
+        use rm2k::field::LcfStruct;
+        let mut ev = rm2k::rpg::Event::defaults(Engine::R2K);
+        ev.id = id;
+        ev.name = name.into();
+        let mut page = rm2k::rpg::EventPage::defaults(Engine::R2K);
+        page.id = 1;
+        page.event_commands = EventCommandList(vec![EventCommand {
+            code: Code::SHOW_MESSAGE.0,
+            indent: 0,
+            string: DbStr::from_bytes(b"Hello"),
+            parameters: Vec::new(),
+        }]);
+        ev.pages.0.push(page);
+        loaded.value.events.0.push(ev);
+    }
+    let raw_map = rm2k::file::to_vec(|out| {
+        rm2k::file::save_map(&loaded.value, out, Engine::R2K, rm2k::SaveOpt::default(), loaded.header)
+    });
+    let tree = rm2k::file::load_tree_map(&tree_bytes).unwrap();
+
+    let mut base = Base::new(Mode::read(), EngineType::RM2K);
+    base.map_events = true;
+    base.begin_rm2k_maps(None).unwrap();
+    base.process_rm2k_map("Map0001.lmu", &raw_map, &tree.value).unwrap();
+    let txt = String::from_utf8(base.finish_rm2k_maps().as_ref().to_vec()).unwrap();
+    let mut seen = 0;
+    let tr: String = txt
+        .lines()
+        .map(|line| {
+            if line == "Hello<#>" {
+                seen += 1;
+                if seen == 1 { "Hello<#>One\n" } else { "Hello<#>Two\n" }
+            } else {
+                // Keep header/other lines unchanged.
+                return format!("{line}\n");
+            }
+            .to_owned()
+        })
+        .collect();
+
+    base.mode = Mode::Write;
+    base.begin_rm2k_maps(Some(&tr)).unwrap();
+    let written = base
+        .process_rm2k_map("Map0001.lmu", &raw_map, &tree.value)
+        .unwrap()
+        .unwrap();
+    let parsed = rm2k::file::load_map(written.as_ref()).unwrap();
+    assert_eq!(
+        parsed.value.events.0[0].pages.0[0].event_commands.0[0]
+            .string
+            .as_bytes(),
+        b"One"
+    );
+    assert_eq!(
+        parsed.value.events.0[1].pages.0[0].event_commands.0[0]
+            .string
+            .as_bytes(),
+        b"Two"
+    );
+}
+
+#[test]
+fn rm2k_legacy_dialogue_expansion_inserts_before_trailing_blanks() {
+    use rm2k::LcfStruct as _;
+    let mut ce = rm2k::rpg::CommonEvent::defaults(Engine::default());
+    ce.id = 1;
+    ce.name = DbStr::from_vec(b"CE1".to_vec());
+    ce.event_commands = EventCommandList(vec![
+        EventCommand {
+            code: Code::SHOW_MESSAGE.0,
+            indent: 0,
+            string: DbStr::from_vec(b"A".to_vec()),
+            parameters: vec![],
+        },
+        EventCommand {
+            code: Code::SHOW_MESSAGE_2.0,
+            indent: 0,
+            string: DbStr::from_vec(b"".to_vec()),
+            parameters: vec![],
+        },
+        EventCommand {
+            code: Code::SHOW_MESSAGE_2.0,
+            indent: 0,
+            string: DbStr::from_vec(b"".to_vec()),
+            parameters: vec![],
+        },
+    ]);
+    let mut events = rm2k::List(vec![ce]);
+    let tr = "<!>ID<#>1\n<!>NAME<#>CE1\nA<#>1\\#2\n";
+    let mut base = Base::new(Mode::Write, EngineType::RM2K);
+    base.process_rm2k_commonevents(&mut events, Some(tr)).unwrap();
+    let lines: Vec<&[u8]> = events.0[0]
+        .event_commands
+        .0
+        .iter()
+        .map(|cmd| cmd.string.as_bytes())
+        .collect();
+    assert_eq!(lines, vec![b"1".as_slice(), b"2", b"", b""]);
 }

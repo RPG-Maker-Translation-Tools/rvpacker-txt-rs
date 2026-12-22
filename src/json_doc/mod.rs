@@ -5,10 +5,26 @@
 //! unless it holds an escape, and numbers stay unparsed until asked for, so parsing a file allocates a handful of
 //! vectors rather than one heap object per value, and dropping it frees only those. Writing copies the source and
 //! splices the replaced values in, so every byte nothing touched stays as it was.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let items = br#"[null,{"id":1,"name":"Potion","description":"",  "note":""}]"#;
+//! let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+//! let rows = base.process_other("Items.json", items, None)?.expect("one item");
+//! let translation = std::str::from_utf8(rows.as_ref()).unwrap().replace("Potion<#>", "Potion<#>Elixir");
+//!
+//! base.mode = Mode::Write;
+//! let file = base.process_other("Items.json", items, Some(&translation))?.expect("rebuilt file");
+//! let file = std::str::from_utf8(file.as_ref()).unwrap();
+//! assert!(file.contains("Elixir"));
+//! // Bytes nothing touched stay as they were.
+//! assert!(file.contains(r#""description":"",  "note":"""#));
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
 
 use crate::types::IndexMapGx;
 use serde::de::Error as _;
-use std::fmt::Write as _;
 
 pub type NodeId = u32;
 
@@ -166,15 +182,34 @@ impl Parser<'_> {
             .bytes
             .get(self.pos..self.pos + 4)
             .ok_or_else(|| error("truncated escape", self.pos))?;
-        // ASCII hex digits are valid UTF-8; anything else fails the parse below.
-        let value = std::str::from_utf8(hex)
-            .ok()
-            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-            .filter(|_| hex.iter().all(u8::is_ascii_hexdigit))
-            .ok_or_else(|| error("invalid escape", self.pos))?;
+        let mut value = 0_u32;
+        for &byte in hex {
+            let digit = match byte {
+                b'0'..=b'9' => u32::from(byte - b'0'),
+                b'a'..=b'f' => u32::from(byte - b'a' + 10),
+                b'A'..=b'F' => u32::from(byte - b'A' + 10),
+                _ => return Err(error("invalid escape", self.pos)),
+            };
+            value = (value << 4) | digit;
+        }
 
         self.pos += 4;
         Ok(value)
+    }
+
+    fn scan_string_run(&mut self, start: usize) -> Result<(), serde_json::Error> {
+        let run_start = self.pos;
+        let Some(offset) = memchr::memchr2(b'"', b'\\', &self.bytes[run_start..]) else {
+            if let Some(ctrl) = self.bytes[run_start..].iter().position(|&b| b < 0x20) {
+                return Err(error("control character in string", run_start + ctrl));
+            }
+            return Err(error("unterminated string", start));
+        };
+        if let Some(ctrl) = self.bytes[run_start..run_start + offset].iter().position(|&b| b < 0x20) {
+            return Err(error("control character in string", run_start + ctrl));
+        }
+        self.pos = run_start + offset;
+        Ok(())
     }
 
     fn string(&mut self) -> Result<NodeId, serde_json::Error> {
@@ -182,17 +217,10 @@ impl Parser<'_> {
         self.pos += 1;
 
         // The common case: no escape, so the text is the source itself.
-        loop {
-            match self.peek() {
-                Some(b'"') => {
-                    self.pos += 1;
-                    return Ok(self.push(Kind::Str, start, self.pos));
-                }
-                Some(b'\\') => break,
-                Some(0..0x20) => return Err(error("control character in string", self.pos)),
-                Some(_) => self.pos += 1,
-                None => return Err(error("unterminated string", start)),
-            }
+        self.scan_string_run(start)?;
+        if self.bytes[self.pos] == b'"' {
+            self.pos += 1;
+            return Ok(self.push(Kind::Str, start, self.pos));
         }
 
         // SAFETY: `JsonDoc::parse` validated the whole source as UTF-8, and `start + 1..self.pos` begins after an
@@ -247,10 +275,7 @@ impl Parser<'_> {
                 Some(_) => {
                     // Copy the run up to the next quote or escape in one go.
                     let run_start = self.pos;
-
-                    while self.peek().is_some_and(|b| b != b'"' && b != b'\\' && b >= 0x20) {
-                        self.pos += 1;
-                    }
+                    self.scan_string_run(start)?;
 
                     // SAFETY: as above - the run sits between ASCII bytes of a validated UTF-8 source.
                     text.push_str(unsafe { std::str::from_utf8_unchecked(&self.bytes[run_start..self.pos]) });
@@ -390,9 +415,15 @@ fn write_string(output: &mut Vec<u8>, text: &str) {
         output.extend_from_slice(&text.as_bytes()[run_start..index]);
 
         if escape.is_empty() {
-            let mut code = String::with_capacity(6);
-            let _ = write!(code, "\\u{byte:04x}");
-            output.extend_from_slice(code.as_bytes());
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            output.extend_from_slice(&[
+                b'\\',
+                b'u',
+                b'0',
+                b'0',
+                HEX[(byte >> 4) as usize],
+                HEX[(byte & 0x0f) as usize],
+            ]);
         } else {
             output.extend_from_slice(escape);
         }
@@ -589,5 +620,4 @@ impl JsonDoc {
 }
 
 #[cfg(test)]
-#[path = "json_doc_tests.rs"]
 mod tests;

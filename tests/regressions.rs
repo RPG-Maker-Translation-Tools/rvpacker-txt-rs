@@ -1,15 +1,5 @@
-//! Audit fixes, followups, regression tests, and fuzz-target regressions.
-
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
-)]
-#![allow(
-    clippy::needless_pass_by_value,
-    reason = "Ownership keeps the call site simple and does not require an extra copy."
-)]
 mod audit_fixes {
-    //! Regressions for ways a run could lose or fail to apply a user's translations.
+    // Regressions for ways a run could lose or fail to apply a user's translations.
 
     use rvpacker_txt_rs_lib::{
         BaseFlags, DuplicateMode, EngineType, Error, FileFlags, Mode, ProcessedData, Processor, core::Base,
@@ -27,6 +17,7 @@ mod audit_fixes {
     };
     const INFOS: &[u8] = br#"[null,{"id":1,"name":"Town","order":1}]"#;
 
+    #[allow(clippy::needless_pass_by_value)]
     fn text(data: ProcessedData) -> String {
         String::from_utf8(data.as_ref().to_vec()).unwrap()
     }
@@ -170,7 +161,7 @@ mod audit_fixes {
         write(data.join("Items.json"), br#"[null,{"id":1,"name":"Potion"}]"#).unwrap();
         write(data.join("System.json"), "broken").unwrap();
         write(translation.join("items.txt"), "<!>ID<#>1\nPotion<#>").unwrap();
-        write(translation.join("system.txt"), "<!>ID<#>1\nGold<#>").unwrap();
+        write(translation.join("system.txt"), "<!>ID<#>x").unwrap();
 
         let mut processor = Processor {
             mode: Mode::Purge,
@@ -271,7 +262,7 @@ mod audit_fixes {
 }
 
 mod audit_followups {
-    //! Regressions for silently lost translations, ignored input and unnamed errors.
+    // Regressions for silently lost translations, ignored input and unnamed errors.
 
     use rvpacker_txt_rs_lib::{
         BaseFlags, DuplicateMode, EngineType, Error, FileFlags, Mode, ProcessedData, Processor, RPGMFileType,
@@ -511,18 +502,14 @@ mod audit_followups {
 
     #[cfg(unix)]
     #[test]
-    fn writing_through_a_link_keeps_the_link_and_the_permissions() {
-        use std::{
-            fs::{Permissions, set_permissions, symlink_metadata},
-            os::unix::fs::{PermissionsExt, symlink},
-        };
+    fn writing_to_a_symlink_skips_it() {
+        use std::{fs::symlink_metadata, os::unix::fs::symlink};
 
         let root = directory("linked");
         let (source, output, target) = (root.join("json"), root.join("out"), root.join("target.rvdata2"));
         create_dir_all(&source).unwrap();
         create_dir_all(&output).unwrap();
         write(&target, "old").unwrap();
-        set_permissions(&target, Permissions::from_mode(0o600)).unwrap();
         symlink(&target, output.join("Actors.rvdata2")).unwrap();
         // The input is a link too, which has to be read.
         write(
@@ -535,13 +522,14 @@ mod audit_followups {
         json::write(&source, &output, EngineType::VXAce, None).unwrap();
 
         assert!(symlink_metadata(output.join("Actors.rvdata2")).unwrap().is_symlink());
-        assert_eq!(std::fs::read(&target).unwrap(), b"\x04\x08i\x06");
-        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
 
         // A linked data file counts as one.
         let (data, converted) = (root.join("data"), root.join("converted"));
         create_dir_all(&data).unwrap();
-        symlink(&target, data.join("Actors.rvdata2")).unwrap();
+        let real_marshal = root.join("real.rvdata2");
+        write(&real_marshal, b"\x04\x08i\x06").unwrap();
+        symlink(&real_marshal, data.join("Actors.rvdata2")).unwrap();
         json::generate(&data, &converted, true, None).unwrap();
 
         assert!(converted.join("Actors.json").exists());
@@ -557,6 +545,7 @@ mod audit_regressions {
     };
     const INFOS: &[u8] = br#"[null,{"id":1,"name":"Town","order":1}]"#;
 
+    #[allow(clippy::needless_pass_by_value)]
     fn text(data: ProcessedData) -> String {
         String::from_utf8(data.as_ref().to_vec()).unwrap()
     }
@@ -976,8 +965,8 @@ mod audit_regressions {
 }
 
 mod fuzz_regressions {
-    //! Inputs that crashed the fuzz targets, replayed through the same code as `fuzz/fuzz_targets/`. Those targets only run
-    //! under libFuzzer, so each body is copied here: they keep the crashes from coming back in a plain `cargo test`.
+    // Inputs that crashed the fuzz targets, replayed through the same code as `fuzz/fuzz_targets/`. Those targets only run
+    // under libFuzzer, so each body is copied here: they keep the crashes from coming back in a plain `cargo test`.
 
     use rvpacker_txt_rs_lib::{
         DuplicateMode, EngineType, Mode, core::Base, get_ini_title, get_ini_title_rm2k, get_system_title, parse_ignore,
@@ -1073,7 +1062,7 @@ mod fuzz_regressions {
 }
 
 mod mvmz_script_lines {
-    //! MV/MZ command 655 continues a Script command (355), so it is code, not text.
+    // MV/MZ command 655 continues a Script command (355), so it is code, not text.
 
     use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
 
@@ -1101,7 +1090,7 @@ mod mvmz_script_lines {
 }
 
 mod user_comments {
-    //! A comment that only starts with the letters of a metadata marker is still a comment.
+    // A comment that only starts with the letters of a metadata marker is still a comment.
 
     use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
 
@@ -1191,6 +1180,52 @@ mod user_comments {
     }
 
     #[test]
+    fn multiline_message_write_keeps_blank_translated_lines_empty() {
+        let mut base = Base::new(Mode::Write, EngineType::MVMZ);
+        let states = br#"[null,{"id":1,"name":"","message1":" attacks!\n  hard!"}]"#;
+        let out = base
+            .process_other(
+                "States.json",
+                states,
+                Some("<!>ID<#>1\nattacks!\\#hard!<#>ataca!\\#\\#fuerte!"),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            std::str::from_utf8(out.as_ref()).unwrap(),
+            r#"[null,{"id":1,"name":"","message1":" ataca!\n\nfuerte!"}]"#
+        );
+    }
+
+    #[test]
+    fn rm2k_map_write_skips_unchanged_translations() {
+        let lmt = std::fs::read("tests/RM2K/RPG_RT.lmt").unwrap();
+        let map = std::fs::read("tests/RM2K/Map0002.lmu").unwrap();
+        let tree = rm2k::file::load_tree_map(&lmt).unwrap().value;
+
+        let mut reader = Base::new(Mode::read(), EngineType::RM2K);
+        reader.begin_rm2k_maps(None).unwrap();
+        reader.process_rm2k_map("Map0002.lmu", &map, &tree).unwrap();
+        let extracted = String::from_utf8(reader.finish_rm2k_maps().as_ref().to_vec()).unwrap();
+        let unchanged = extracted
+            .lines()
+            .map(|line| {
+                if !line.starts_with("<!>")
+                    && let Some((src, _)) = line.split_once("<#>")
+                {
+                    return format!("{src}<#>{src}");
+                }
+                line.to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let mut writer = Base::new(Mode::Write, EngineType::RM2K);
+        writer.begin_rm2k_maps(Some(&unchanged)).unwrap();
+        assert!(writer.process_rm2k_map("Map0002.lmu", &map, &tree).unwrap().is_none());
+    }
+
+    #[test]
     fn ruby_version_matches_engine_marshal_rules() {
         // Ruby 1.8.1 (XP/VX) accepts bare non-ASCII symbols that Ruby 1.9.2 (VX Ace) rejects.
         let non_ascii_symbol = b"\x04\x08:\x0acaf\xc3\xa9";
@@ -1249,6 +1284,7 @@ mod map_hash_and_choice_audit {
         force: false,
     };
 
+    #[allow(clippy::needless_pass_by_value)]
     fn text(data: ProcessedData) -> String {
         String::from_utf8(data.as_ref().to_vec()).unwrap()
     }
@@ -1352,4 +1388,333 @@ mod map_hash_and_choice_audit {
         assert_eq!(json["events"][1]["pages"][0]["list"][0]["parameters"][0], "First");
         assert_eq!(json["events"][2]["pages"][0]["list"][0]["parameters"][0], "Second");
     }
+
+    #[test]
+    fn u32_max_section_id_keeps_header() {
+        // u32::MAX keeps its <!>ID header.
+        let mut other = Base::new(Mode::read(), EngineType::MVMZ);
+        let out = text(
+            other
+                .process_other("Actors.json", br#"[null, {"id": 4294967295, "name": "MaxHero"}]"#, None)
+                .unwrap()
+                .unwrap(),
+        );
+        assert!(out.contains("<!>ID<#>4294967295"), "{out:?}");
+        assert!(out.contains("MaxHero<#>"), "{out:?}");
+
+        // `finish_purge` also preserves `<!>ID<#>4294967295`.
+        let mut purge = Base::new(Mode::Purge, EngineType::MVMZ);
+        let purged = text(
+            purge
+                .process_other(
+                    "Actors.json",
+                    br#"[null, {"id": 4294967295, "name": "MaxHero"}]"#,
+                    Some("<!>ID<#>4294967295\nMaxHero<#>Translated"),
+                )
+                .unwrap()
+                .unwrap(),
+        );
+        assert!(purged.contains("<!>ID<#>4294967295"), "{purged:?}");
+        assert!(purged.contains("MaxHero<#>Translated"), "{purged:?}");
+    }
+
+    #[test]
+    fn ruby_end_comment_line_with_apostrophe_does_not_swallow_following_strings() {
+        use flate2::{Compression, write::ZlibEncoder};
+        use std::io::Write;
+
+        let ruby = "=begin\nsome doc\n=end don't edit\nputs \"Hello world\"\n";
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(ruby.as_bytes()).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let marshal_str = |bytes: &[u8]| -> Vec<u8> {
+            let mut out = vec![b'"'];
+            let len = bytes.len();
+            if len <= 122 {
+                out.push((len + 5) as u8);
+            } else {
+                let b = len.to_le_bytes();
+                let n = (1..=4).rev().find(|&k| b[k - 1] != 0).unwrap_or(1);
+                out.push(n as u8);
+                out.extend_from_slice(&b[..n]);
+            }
+            out.extend_from_slice(bytes);
+            out
+        };
+
+        let mut scripts = vec![0x04, 0x08, b'[', 6, b'[', 8, b'i', 6];
+        scripts.extend_from_slice(&marshal_str(b"Main"));
+        scripts.extend_from_slice(&marshal_str(&compressed));
+
+        let mut reader = Base::new(Mode::read(), EngineType::VXAce);
+        let extracted = text(reader.process_scripts(&scripts, None).unwrap().unwrap());
+        assert!(extracted.contains("Hello world<#>"), "{extracted:?}");
+
+        let mut writer = Base::new(Mode::Write, EngineType::VXAce);
+        let translated = extracted.replace("Hello world<#>", "Hello world<#>Bonjour monde");
+        let rebuilt = writer.process_scripts(&scripts, Some(&translated)).unwrap().unwrap();
+        let mut reread = Base::new(Mode::read(), EngineType::VXAce);
+        let after = text(reread.process_scripts(rebuilt.as_ref(), None).unwrap().unwrap());
+        assert!(after.contains("Bonjour monde<#>"), "{after:?}");
+    }
+}
+
+#[test]
+fn purge_skips_reading_corrupt_source_files() {
+    use rvpacker_txt_rs_lib::{EngineType, FileFlags, Mode, Processor};
+
+    let root = std::env::temp_dir().join(format!("rvpacker_purge_corrupt_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (source, translation) = (root.join("source"), root.join("translation"));
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&translation).unwrap();
+
+    std::fs::write(source.join("Actors.json"), b"{not valid json").unwrap();
+    std::fs::write(source.join("System.json"), b"{not valid json").unwrap();
+    std::fs::write(translation.join("actors.txt"), "<!>ID<#>1\nHero<#>Héros\nDrop<#>\n").unwrap();
+    std::fs::write(translation.join("system.txt"), "<!>ID<#>1\nSword<#>Épée\nDrop<#>\n").unwrap();
+
+    Processor {
+        mode: Mode::Purge,
+        file_flags: FileFlags::Actors | FileFlags::System,
+        ..Default::default()
+    }
+    .process(EngineType::MVMZ, &source, &translation, None)
+    .unwrap();
+
+    let actors = std::fs::read_to_string(translation.join("actors.txt")).unwrap();
+    let system = std::fs::read_to_string(translation.join("system.txt")).unwrap();
+    assert!(
+        actors.contains("Hero<#>Héros") && !actors.contains("Drop<#>"),
+        "{actors}"
+    );
+    assert!(
+        system.contains("Sword<#>Épée") && !system.contains("Drop<#>"),
+        "{system}"
+    );
+
+    // MapInfos.json purge
+    std::fs::write(source.join("MapInfos.json"), b"{not valid json").unwrap();
+    std::fs::write(translation.join("maps.txt"), "<!>ID<#>1\nHello<#>Bonjour\nDrop<#>\n").unwrap();
+    Processor {
+        mode: Mode::Purge,
+        file_flags: FileFlags::Map,
+        ..Default::default()
+    }
+    .process(EngineType::MVMZ, &source, &translation, None)
+    .unwrap();
+    let maps = std::fs::read_to_string(translation.join("maps.txt")).unwrap();
+    assert!(maps.contains("Hello<#>Bonjour") && !maps.contains("Drop<#>"), "{maps}");
+
+    // RM2K corrupt RPG_RT.ldb and RPG_RT.lmt purge
+    let (rm2k_src, rm2k_tr) = (root.join("rm2k_src"), root.join("rm2k_tr"));
+    std::fs::create_dir_all(&rm2k_src).unwrap();
+    std::fs::create_dir_all(&rm2k_tr).unwrap();
+    std::fs::write(rm2k_src.join("RPG_RT.ldb"), b"CORRUPT").unwrap();
+    std::fs::write(rm2k_src.join("RPG_RT.lmt"), b"CORRUPT").unwrap();
+    std::fs::write(rm2k_tr.join("actors.txt"), "<!>ID<#>1\nHero<#>Héros\nDrop<#>\n").unwrap();
+    std::fs::write(rm2k_tr.join("maps.txt"), "<!>ID<#>1\nLine<#>Ligne\nDrop<#>\n").unwrap();
+    Processor {
+        mode: Mode::Purge,
+        file_flags: FileFlags::Actors | FileFlags::Map,
+        ..Default::default()
+    }
+    .process(EngineType::RM2K, &rm2k_src, &rm2k_tr, None)
+    .unwrap();
+    let rm2k_actors = std::fs::read_to_string(rm2k_tr.join("actors.txt")).unwrap();
+    let rm2k_maps = std::fs::read_to_string(rm2k_tr.join("maps.txt")).unwrap();
+    assert!(
+        rm2k_actors.contains("Hero<#>Héros") && !rm2k_actors.contains("Drop<#>"),
+        "{rm2k_actors}"
+    );
+    assert!(
+        rm2k_maps.contains("Line<#>Ligne") && !rm2k_maps.contains("Drop<#>"),
+        "{rm2k_maps}"
+    );
+
+    // Wolf corrupt BasicData purge
+    let (wolf_src, wolf_tr) = (root.join("wolf_src"), root.join("wolf_tr"));
+    std::fs::create_dir_all(wolf_src.join("BasicData")).unwrap();
+    std::fs::create_dir_all(&wolf_tr).unwrap();
+    std::fs::write(wolf_src.join("BasicData/CommonEvent.dat"), b"CORRUPT").unwrap();
+    std::fs::write(wolf_tr.join("commonevents.txt"), "<!>ID<#>1\nHero<#>Héros\nDrop<#>\n").unwrap();
+    Processor {
+        mode: Mode::Purge,
+        file_flags: FileFlags::CommonEvents,
+        ..Default::default()
+    }
+    .process(EngineType::Wolf, &wolf_src, &wolf_tr, None)
+    .unwrap();
+    let wolf_ce = std::fs::read_to_string(wolf_tr.join("commonevents.txt")).unwrap();
+    assert!(
+        wolf_ce.contains("Hero<#>Héros") && !wolf_ce.contains("Drop<#>"),
+        "{wolf_ce}"
+    );
+
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn empty_rm2k_write_does_not_create_output_dir() {
+    use rvpacker_txt_rs_lib::{EngineType, FileFlags, Mode, Processor};
+
+    let root = std::env::temp_dir().join(format!("rvpacker_rm2k_empty_write_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (translation, output) = (root.join("translation"), root.join("output"));
+    std::fs::create_dir_all(&translation).unwrap();
+
+    Processor {
+        mode: Mode::Write,
+        file_flags: FileFlags::Actors,
+        ..Default::default()
+    }
+    .process(
+        EngineType::RM2K,
+        std::path::Path::new("tests/RM2K"),
+        &translation,
+        Some(&output),
+    )
+    .unwrap();
+
+    assert!(!output.exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn multiline_state_message_preserves_per_line_indentation() {
+    use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+
+    let states = br#"[null,{"id":1,"name":"Poison","message1":" line1\n\tline2"}]"#;
+    let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+    let extracted = String::from_utf8(
+        base.process_other("States.json", states, None)
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .to_vec(),
+    )
+    .unwrap();
+    let tr = extracted.replace(r"line1\#line2<#>", r"line1\#line2<#>l1\#l2");
+    base.mode = Mode::Write;
+    let written = String::from_utf8(
+        base.process_other("States.json", states, Some(&tr))
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(written.contains(r" l1\n\tl2"), "{written}");
+}
+
+#[test]
+fn process_system_append_preserves_output_when_all_sections_skipped() {
+    use rvpacker_txt_rs_lib::{EngineType, Mode, RPGMFileType, core::Base};
+
+    let sys = br#"{"armorTypes":["","A"],"elements":["","E"],"skillTypes":["","S"],"weaponTypes":["","W"],"equipTypes":["","Q"],"terms":{"basic":["HP"],"commands":["Fight"],"params":["MaxHP"],"messages":{}},"currencyUnit":"G","gameTitle":"MyGame"}"#;
+    let existing = "<!>ID<#>1\n<!>NAME<#>Armor Types\nA<#>ArmorA\n";
+    let mut base = Base::new(
+        Mode::Read {
+            append: true,
+            force: false,
+        },
+        EngineType::MVMZ,
+    );
+    base.skip_events.insert(RPGMFileType::System, (1..=8).collect());
+    let out = base.process_system(sys, Some(existing)).unwrap();
+    let text = String::from_utf8(out.expect("expected preserved output").as_ref().to_vec()).unwrap();
+    assert!(text.contains("A<#>ArmorA"), "{text}");
+}
+
+#[test]
+fn battle_message_does_not_double_partial_leading_spaces() {
+    use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+
+    let states = br#"[null,{"id":1,"name":"Poison","message1":"  attacks!","message2":"","message3":"","message4":"","note":""}]"#;
+    let tr = "<!>ID<#>1\n<!>NAME<#>Poison\nattacks!<#> hits!\n";
+    let mut base = Base::new(Mode::Write, EngineType::MVMZ);
+    let written = String::from_utf8(
+        base.process_other("States.json", states, Some(tr))
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(written.contains("\" hits!\""), "{written}");
+}
+
+#[test]
+fn shop_talk_supports_single_quoted_ruby_literals() {
+    use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+
+    let mut arena = marshal_rs::Arena::builder();
+    let make_cmd = |arena: &mut marshal_rs::Arena<'static>, text: &str| {
+        let code = arena.push_fixnum(655);
+        let indent = arena.push_fixnum(0);
+        let line = arena.push_string(text.to_owned());
+        let params = arena.push_array(&[line]).unwrap();
+        arena
+            .push_object(
+                b"RPG::EventCommand".to_vec(),
+                &[
+                    (b"@code".to_vec(), code),
+                    (b"@indent".to_vec(), indent),
+                    (b"@parameters".to_vec(), params),
+                ],
+            )
+            .unwrap()
+    };
+    let c1 = make_cmd(&mut arena, "shop_talk = 'Welcome.'");
+    let c2 = make_cmd(&mut arena, "shop_talk = 'Don\\'t go'");
+    let list = arena.push_array(&[c1, c2]).unwrap();
+    let id = arena.push_fixnum(1);
+    let name = arena.push_string("Shop".to_owned());
+    let ev = arena
+        .push_object(
+            b"RPG::CommonEvent".to_vec(),
+            &[
+                (b"@id".to_vec(), id),
+                (b"@name".to_vec(), name),
+                (b"@list".to_vec(), list),
+            ],
+        )
+        .unwrap();
+    let nil = arena.push_nil();
+    let root = arena.push_array(&[nil, ev]).unwrap();
+    arena.set_root(root);
+    let bytes = marshal_rs::dump(&arena);
+
+    let mut base = Base::new(Mode::read(), EngineType::VXAce);
+    let out = String::from_utf8(
+        base.process_other("CommonEvents.rvdata2", &bytes, None)
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(out.contains("Welcome.<#>"), "{out}");
+    assert!(out.contains("Don\\'t go<#>"), "{out}");
+
+    let tr = out
+        .replace("Welcome.<#>", "Welcome.<#>Bienvenido.")
+        .replace("Don\\'t go<#>", "Don\\'t go<#>No te vayas");
+    base.mode = Mode::Write;
+    let written = base
+        .process_other("CommonEvents.rvdata2", &bytes, Some(&tr))
+        .unwrap()
+        .unwrap();
+    let reloaded = marshal_rs::load(written.as_ref()).unwrap();
+    let events = marshal_rs::ValueRef::root(&reloaded);
+    let list = events.at(1).unwrap().get("list").unwrap();
+    assert_eq!(
+        list.at(0).unwrap().get("parameters").unwrap().at(0).unwrap().as_str(),
+        Some("shop_talk = 'Bienvenido.'")
+    );
+    assert_eq!(
+        list.at(1).unwrap().get("parameters").unwrap().at(0).unwrap().as_str(),
+        Some("shop_talk = 'No te vayas'")
+    );
 }

@@ -1,3 +1,18 @@
+//! Walk event command lists and extract or replace the text they show.
+//!
+//! Maps, common events and troops go through it, as here with [`Base::process_other`](crate::core::Base::process_other).
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let events = br#"[null,{"id":1,"name":"","list":[
+//!     {"code":401,"indent":0,"parameters":["Hello!"]},{"code":0,"indent":0,"parameters":[]}]}]"#;
+//! let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+//! let rows = base.process_other("CommonEvents.json", events, None)?.expect("one line");
+//! assert!(std::str::from_utf8(rows.as_ref()).unwrap().contains("Hello!<#>"));
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::{Base, string_is_only_symbols};
 use crate::{
     marshal_compat::Value,
@@ -87,7 +102,10 @@ impl<'b> Walker<'b> {
             })
             .or_else(|| self.base.lookup(self.map, key));
 
-        if entry.is_some() && self.mode.is_write() {
+        if let Some(found) = entry
+            && self.mode.is_write()
+            && self.base.should_write_translation(key, &found.translation)
+        {
             self.hits.set(self.hits.get() + 1);
         }
 
@@ -243,6 +261,17 @@ impl<'b> Walker<'b> {
         }
     }
 
+    fn process_and_apply(&mut self, code: Code, value: &mut Value<'_>, original: String) {
+        if let Some(parsed) = self.process_parameter(code, &original) {
+            if !self.mode.is_write() && is_whole(&parsed, &original) {
+                drop(parsed);
+                self.found.push(original);
+            } else {
+                self.process_param(value, parsed);
+            }
+        }
+    }
+
     /// Processes the list of objects found in `Map`, `CommonEvents` and `Troops` files.
     ///
     /// # Parameters
@@ -262,7 +291,9 @@ impl<'b> Walker<'b> {
             let code = list
                 .at(item_idx)
                 .and_then(|mut item| item.member(self.labels.code)?.as_int())
-                .map_or(Code::Bad, |code| Code::from(code as u16));
+                // TODO: This is probably not needed
+                .and_then(|code| u32::try_from(code).ok())
+                .map_or(Code::Bad, Code::from);
 
             // Outside XP, 101 only opens a message box. On MZ it also holds the speaker's name.
             let code = if code.is_dialogue_start() && !self.engine_type.is_xp() {
@@ -313,14 +344,7 @@ impl<'b> Walker<'b> {
                         continue;
                     };
 
-                    if let Some(parsed) = self.process_parameter(code, &text) {
-                        if !self.mode.is_write() && is_whole(&parsed, &text) {
-                            drop(parsed);
-                            self.found.push(text);
-                        } else {
-                            self.process_param(&mut choice, parsed);
-                        }
-                    }
+                    self.process_and_apply(code, &mut choice, text);
                 }
             } else {
                 let Some(mut value) = parameters.at(value_index) else {
@@ -341,13 +365,8 @@ impl<'b> Walker<'b> {
                     if self.mode.is_write() {
                         dialogue_line_indices.push(item_idx);
                     }
-                } else if let Some(parsed) = self.process_parameter(code, &parameter_string) {
-                    if !self.mode.is_write() && is_whole(&parsed, &parameter_string) {
-                        drop(parsed);
-                        self.found.push(parameter_string);
-                    } else {
-                        self.process_param(&mut value, parsed);
-                    }
+                } else {
+                    self.process_and_apply(code, &mut value, parameter_string);
                 }
             }
         }
@@ -386,5 +405,4 @@ fn ats_dialogue_prefix_len(string: &str) -> Option<usize> {
 }
 
 #[cfg(test)]
-#[path = "list_tests.rs"]
 mod tests;

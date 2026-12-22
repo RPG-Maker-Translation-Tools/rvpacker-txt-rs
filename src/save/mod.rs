@@ -1,16 +1,19 @@
-//! Reading the save files of every supported engine.
+//! Preview a player's progress with [`get_save_summary`].
 //!
-//! - MV: LZString-compressed JSON (`.rpgsave`), see [`load`] and [`dump`].
-//! - MZ: zlib-compressed JSON stored as a UTF-8 binary string (`.rmmzsave`).
-//! - XP/VX/VX Ace: several `Marshal.dump` streams in one file.
-//! - RM2K/RM2K3: the LCF `.lsd`.
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, save::{dump, get_save_summary}};
 //!
-//! [`get_save_summary`] reads any of them into a normalized [`SaveSummary`], for a consumer (a GUI tooltip, say) that
-//! wants to show what a message code like `\P[1]` or `\playtime` would print without knowing how each engine stores a
-//! save. Objects of the Marshal engines are located by their class name instead of their position, since what the
-//! streams hold (and in which order) differs between the three engines.
+//! // Create a small MV save. For an existing .rpgsave, use the file bytes directly.
+//! let save = dump(r#"{"map":{"_mapId":7},"party":{"_gold":125}}"#);
+//! let summary = get_save_summary(save.as_bytes(), EngineType::MVMZ, None)?;
+//! assert_eq!(summary.map_id, 7);
+//! assert_eq!(summary.gold, 125);
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
 //!
-//! Anything an engine does not store (nicknames and TP before VX Ace, say) is left at its default.
+//! [`SaveSummary`] also covers 2000/2003, XP, VX, VX Ace and MZ.
+//! Missing fields keep their default values. [`load`] and [`dump`] convert
+//! between JSON and compressed save text for MV only.
 
 use crate::{
     core::Base,
@@ -175,6 +178,10 @@ impl<'a> Decoder<'a> {
     const RESET: u32 = 1 << (BITS_PER_CHAR - 1);
 
     fn new(input: &'a [u8]) -> Option<Self> {
+        if input.is_empty() || !input.len().is_multiple_of(4) {
+            return None;
+        }
+
         Some(Self {
             input,
             index: 1,
@@ -208,13 +215,17 @@ impl<'a> Decoder<'a> {
 /// so a crafted save of a few MiB could otherwise ask for terabytes; real saves stay far below this.
 const MAX_DECOMPRESSED_UNITS: usize = 128 << 20;
 
+/// The most dictionary phrases [`load`] keeps (256 MiB at 8 bytes/entry), preventing literal-heavy streams from
+/// allocating gigabytes before hitting [`MAX_DECOMPRESSED_UNITS`].
+const MAX_DICTIONARY_ENTRIES: usize = 32 << 20;
+
 /// [`load`] before the UTF-16 decoding, failing on a phrase that would take the output past `limit` units.
 fn decompress_units(input: &[u8], limit: usize) -> Option<Vec<u16>> {
     let mut data = Decoder::new(input)?;
 
     // Every phrase is a stretch of the output, kept as its start and length. Codes 0, 1 and 2 are the literal markers
     // and the end of the stream, never phrases.
-    let mut dictionary: Vec<(usize, usize)> = vec![(0, 0); 3];
+    let mut dictionary: Vec<(u32, u32)> = vec![(0, 0); 3];
     let mut result: Vec<u16> = Vec::new();
     let mut enlarge_in: u32 = 4;
     let mut num_bits: u32 = 3;
@@ -227,15 +238,18 @@ fn decompress_units(input: &[u8], limit: usize) -> Option<Vec<u16>> {
     };
 
     dictionary.push((0, 1));
-    let mut previous = (0, 1);
+    let mut previous: (u32, u32) = (0, 1);
     result.push(first);
 
     loop {
         let (code, literal) = match data.read_bits(num_bits)? {
             marker @ (0 | 1) => {
+                if dictionary.len() >= MAX_DICTIONARY_ENTRIES {
+                    return None;
+                }
                 let unit = data.read_bits(if marker == 0 { 8 } else { 16 })? as u16;
-                // Written to the output right below.
-                dictionary.push((result.len(), 1));
+                // Written to the output right below. `result.len() <= limit <= MAX_DECOMPRESSED_UNITS (128 MiB) << u32::MAX`.
+                dictionary.push((result.len() as u32, 1));
                 enlarge_in -= 1;
                 (dictionary.len() - 1, Some(unit))
             }
@@ -251,8 +265,9 @@ fn decompress_units(input: &[u8], limit: usize) -> Option<Vec<u16>> {
         // Equal to the length: the phrase being defined by this very code, the previous one plus its own first unit.
         let defined = code == dictionary.len();
         let (from, len) = if defined { previous } else { *dictionary.get(code)? };
+        let (from_usize, len_usize) = (from as usize, len as usize);
         let start = result.len();
-        let entry_len = len + usize::from(defined);
+        let entry_len = len_usize + usize::from(defined);
 
         if start + entry_len > limit {
             return None;
@@ -261,16 +276,20 @@ fn decompress_units(input: &[u8], limit: usize) -> Option<Vec<u16>> {
         if let Some(unit) = literal {
             result.push(unit);
         } else {
-            result.extend_from_within(from..from + len);
+            result.extend_from_within(from_usize..from_usize + len_usize);
 
             if defined {
-                result.push(result[from]);
+                result.push(result[from_usize]);
             }
         }
 
+        if dictionary.len() >= MAX_DICTIONARY_ENTRIES {
+            return None;
+        }
         // The previous phrase ends where this one starts, so one unit longer takes in this one's first.
         dictionary.push((previous.0, previous.1 + 1));
-        previous = (start, entry_len);
+        // `start` and `entry_len` are bounded by `limit <= MAX_DECOMPRESSED_UNITS (128 MiB) << u32::MAX`.
+        previous = (start as u32, entry_len as u32);
         enlarge_in -= 1;
 
         if enlarge_in == 0 {
@@ -294,9 +313,7 @@ pub fn dump(json: &str) -> String {
     compress_units(&json.encode_utf16().collect::<Vec<_>>())
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
 // Summary
-// ---------------------------------------------------------------------------------------------------------------------
 
 /// One actor, as stored in the save. `name` is empty when the save holds no name for it (RM2K stores a name only when
 /// the game changed it), so the caller falls back to the database.
@@ -373,13 +390,11 @@ pub fn get_save_summary(
     match engine_type {
         EngineType::MVMZ => from_json(content),
         EngineType::RM2K => from_lsd(content, read_encoding),
-        _ => {
-            let arenas = match engine_type.ruby_version() {
-                Some(version) => marshal_rs::load_many_as(content, version)?,
-                None => marshal_rs::load_many(content)?,
-            };
+        EngineType::XP | EngineType::VX | EngineType::VXAce => {
+            let arenas = crate::marshal_compat::load_marshal_many(content, engine_type.ruby_version())?;
             from_marshal(&arenas, read_encoding)
         }
+        EngineType::Wolf => Err(Error::InvalidSave),
     }
 }
 
@@ -482,6 +497,7 @@ fn from_json(content: &[u8]) -> Result<SaveSummary, Error> {
     let raw = if compressed.starts_with('x') {
         let bytes: Vec<u8> = compressed
             .chars()
+            // TODO: What the fuck is this piece of garbage?
             .map(|ch| u8::try_from(u32::from(ch)))
             .collect::<Result<_, _>>()
             .map_err(|_| Error::InvalidSave)?;
@@ -554,19 +570,34 @@ fn from_json(content: &[u8]) -> Result<SaveSummary, Error> {
     })
 }
 
-/// The first object of class `class`, either a stream of its own (XP/VX) or a value of the contents hash (VX Ace).
-fn find_class<'r, 'a>(arenas: &'r [Arena<'a>], class: &[u8]) -> Option<ValueRef<'r, 'a>> {
-    arenas.iter().find_map(|arena| {
-        let root = ValueRef::new(arena, arena.root());
-
-        if root.class_name() == Some(class) {
-            return Some(root);
+/// Finds the first object of each game class in one pass over all arenas and their contents hashes.
+fn find_save_classes<'r, 'a>(arenas: &'r [Arena<'a>]) -> [Option<ValueRef<'r, 'a>>; 5] {
+    const CLASSES: [&[u8]; 5] = [
+        b"Game_Map",
+        b"Game_Actors",
+        b"Game_Party",
+        b"Game_Switches",
+        b"Game_Variables",
+    ];
+    let mut found = [None, None, None, None, None];
+    let mut visit = |value: ValueRef<'r, 'a>| {
+        if let Some(class) = value.class_name()
+            && let Some(slot) = CLASSES.iter().position(|&expected| expected == class)
+            && found[slot].is_none()
+        {
+            found[slot] = Some(value);
         }
+    };
 
-        root.entries()
-            .map(|(_, value)| value)
-            .find(|value| value.class_name() == Some(class))
-    })
+    for arena in arenas {
+        let root = ValueRef::new(arena, arena.root());
+        visit(root);
+        for (_, value) in root.entries() {
+            visit(value);
+        }
+    }
+
+    found
 }
 
 fn ivar_i32(object: &ValueRef<'_, '_>, name: &str) -> i32 {
@@ -613,14 +644,8 @@ fn from_marshal(
     read_encoding: Option<&'static encoding_rs::Encoding>,
 ) -> Result<SaveSummary, Error> {
     // Any Marshal stream gets this far. A save has at least a playtime or one of the game objects.
-    const CLASSES: [&[u8]; 5] = [
-        b"Game_Map",
-        b"Game_Actors",
-        b"Game_Party",
-        b"Game_Switches",
-        b"Game_Variables",
-    ];
-    let mut is_save = CLASSES.iter().any(|class| find_class(arenas, class).is_some());
+    let [map, actors, party, switches, variables] = find_save_classes(arenas);
+    let mut is_save = map.is_some() || actors.is_some() || party.is_some() || switches.is_some() || variables.is_some();
 
     let mut summary = SaveSummary::default();
 
@@ -645,7 +670,7 @@ fn from_marshal(
         return Err(Error::InvalidSave);
     }
 
-    if let Some(map) = find_class(arenas, b"Game_Map") {
+    if let Some(map) = map {
         summary.map_id = ivar_i32(&map, "map_id");
     }
 
@@ -660,15 +685,15 @@ fn from_marshal(
             // XP calls it SP.
             mp: actor
                 .get("mp")
-                .or_else(|| actor.get("sp"))
                 .and_then(|value| value.as_i64())
+                .or_else(|| actor.get("sp").and_then(|value| value.as_i64()))
                 .unwrap_or_default() as i32,
             tp: ivar_i32(actor, "tp"),
         })
     };
 
     // An actor that never was instantiated is `nil`.
-    if let Some(data) = find_class(arenas, b"Game_Actors").and_then(|actors| actors.get("data")) {
+    if let Some(data) = actors.and_then(|actors| actors.get("data")) {
         summary.actors = data
             .array()
             .filter(|actor| actor.kind() == Kind::Object)
@@ -676,32 +701,36 @@ fn from_marshal(
             .collect::<Result<_, Error>>()?;
     }
 
-    if let Some(party) = find_class(arenas, b"Game_Party") {
+    if let Some(party) = party {
         summary.gold = ivar_i32(&party, "gold");
         summary.items = marshal_stacks(&party, "items");
         summary.weapons = marshal_stacks(&party, "weapons");
         summary.armors = marshal_stacks(&party, "armors");
 
+        let mut seen_actor_ids: Option<HashSet<i32>> = None;
+
         // VX and VX Ace parties only know the IDs of their actors; the XP party holds the `Game_Actor`s themselves.
         for member in party.get("actors").iter().flat_map(ValueRef::array) {
             if member.kind() == Kind::Fixnum {
                 summary.party.push(member.as_i64().unwrap_or_default() as i32);
-            } else {
+            } else if member.kind() == Kind::Object {
                 let actor = summarize(&member)?;
                 summary.party.push(actor.actor_id);
 
-                if !summary.actors.iter().any(|known| known.actor_id == actor.actor_id) {
+                let seen =
+                    seen_actor_ids.get_or_insert_with(|| summary.actors.iter().map(|known| known.actor_id).collect());
+                if seen.insert(actor.actor_id) {
                     summary.actors.push(actor);
                 }
             }
         }
     }
 
-    if let Some(data) = find_class(arenas, b"Game_Switches").and_then(|switches| switches.get("data")) {
+    if let Some(data) = switches.and_then(|switches| switches.get("data")) {
         summary.switches = data.array().map(|value| value.as_bool().unwrap_or_default()).collect();
     }
 
-    if let Some(data) = find_class(arenas, b"Game_Variables").and_then(|variables| variables.get("data")) {
+    if let Some(data) = variables.and_then(|variables| variables.get("data")) {
         summary.variables = data
             .array()
             .map(|value| value.as_i64().unwrap_or_default() as i32)
@@ -712,5 +741,4 @@ fn from_marshal(
 }
 
 #[cfg(test)]
-#[path = "save_tests.rs"]
 mod tests;

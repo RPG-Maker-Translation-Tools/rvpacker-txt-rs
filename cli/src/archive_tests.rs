@@ -1,16 +1,8 @@
-#![allow(
-    clippy::assert_is_empty,
-    reason = "The assertion directly expresses the expected emptiness."
-)]
-#![allow(clippy::items_after_statements, reason = "Local items are kept beside their use.")]
-#![allow(
-    clippy::redundant_pub_crate,
-    reason = "Explicit crate visibility documents the intended module boundary."
-)]
 use super::*;
+
 /// Test-only entry with its content in memory, for archives the real packer would not write.
 #[derive(Clone)]
-pub(crate) struct MemEntry {
+pub struct MemEntry {
     pub(crate) path: Vec<u8>,
     pub(crate) data: Vec<u8>,
 }
@@ -30,7 +22,7 @@ impl EntrySource for MemEntry {
 }
 
 /// Writes an archive at `path` holding `entries` (raw name bytes, content), without any name checks.
-pub(crate) fn write_test_archive(path: &Path, entries: &[(&[u8], &[u8])], engine: Engine) {
+pub fn write_test_archive(path: &Path, entries: &[(&[u8], &[u8])], engine: Engine) {
     let files: Vec<MemEntry> = entries
         .iter()
         .map(|&(name, data)| MemEntry {
@@ -44,7 +36,7 @@ pub(crate) fn write_test_archive(path: &Path, entries: &[(&[u8], &[u8])], engine
 }
 
 /// Relative paths of every file under `root`, with `/` separators, sorted.
-pub(crate) fn files_under(root: &Path) -> Vec<String> {
+pub fn files_under(root: &Path) -> Vec<String> {
     let mut found: Vec<String> = WalkDir::new(root)
         .into_iter()
         .flatten()
@@ -68,16 +60,15 @@ use tempfile::tempdir;
 
 #[test]
 fn encrypt_then_decrypt_restores_files() {
-    let root = std::env::temp_dir().join(format!("rvpacker-archive-roundtrip-{}", std::process::id()));
-    let input = root.join("game");
-    let output = root.join("out");
     let contents = [
         ("Data/Actors.rvdata2", &b"actors"[..]),
         ("Graphics/Pictures/title.png", &b"png bytes"[..]),
     ];
 
     for engine in [ArchiveEngine::Xp, ArchiveEngine::Vx, ArchiveEngine::Vxace] {
-        let _ = fs::remove_dir_all(&root);
+        let root = tempdir().unwrap();
+        let input = root.path().join("game");
+        let output = root.path().join("out");
         for (name, data) in contents {
             let path = input.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -98,15 +89,13 @@ fn encrypt_then_decrypt_restores_files() {
             assert_eq!(fs::read(output.join(name)).unwrap(), data);
         }
     }
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
 fn shift_jis_names_roundtrip() {
-    let root = std::env::temp_dir().join(format!("rvpacker-archive-sjis-{}", std::process::id()));
-    let input = root.join("game");
-    let output = root.join("out");
+    let root = tempdir().unwrap();
+    let input = root.path().join("game");
+    let output = root.path().join("out");
     let name = "Graphics/Pictures/タイトル.png";
     let path = input.join(name);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -131,17 +120,14 @@ fn shift_jis_names_roundtrip() {
     .unwrap();
 
     assert_eq!(fs::read(output.join(name)).unwrap(), b"png bytes");
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
 fn archive_is_found_whatever_the_extension_case() {
-    let dir = std::env::temp_dir().join(format!("rvpacker-archive-find-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("Game.RGSS3A"), b"").unwrap();
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("Game.RGSS3A"), b"").unwrap();
 
-    assert_eq!(find_archive(&dir).unwrap(), dir.join("Game.RGSS3A"));
-    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(find_archive(dir.path()).unwrap(), dir.path().join("Game.RGSS3A"));
 }
 
 #[test]
@@ -173,110 +159,6 @@ fn overwrite_needs_capital_y_and_keeps_the_old_archive_otherwise() {
             assert_eq!(fs::read(&output).unwrap(), b"old", "{answer:?}");
         }
     }
-}
-
-#[test]
-fn failed_encrypt_leaves_no_temp_file_and_keeps_the_old_archive() {
-    let dir = tempdir().unwrap();
-    let input = sample_game(dir.path());
-    let unreadable = input.join("Data/Actors.rvdata2");
-    // Unix: mode 000 makes the file unreadable. Windows: a handle that shares nothing blocks every other open.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
-    }
-    #[cfg(windows)]
-    let lock = {
-        use std::os::windows::fs::OpenOptionsExt;
-        fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&unreadable)
-            .unwrap()
-    };
-    // Root reads a file whatever its mode, so there is no failure to provoke there. Skip instead of failing.
-    #[cfg(unix)]
-    if fs::File::open(&unreadable).is_ok() {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o644)).unwrap();
-        eprintln!("skipped: root reads files whatever their mode");
-        return;
-    }
-    let output = dir.path().join("out/Game.rgss2a");
-    fs::create_dir_all(output.parent().unwrap()).unwrap();
-    fs::write(&output, b"old").unwrap();
-    let dirs = ["data".to_string()];
-
-    let result = execute_encrypt(
-        &input,
-        Some(&output),
-        ArchiveEngine::Vx,
-        dirs.iter(),
-        UTF_8,
-        &b"Y\n"[..],
-    );
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o644)).unwrap();
-    }
-    #[cfg(windows)]
-    drop(lock);
-    let err = result.unwrap_err();
-    let Some(rpgmad_lib::EncodeError::Io(io)) = err.downcast_ref::<rpgmad_lib::EncodeError>() else {
-        panic!("{err:#}");
-    };
-    // Windows reports a share conflict as ERROR_SHARING_VIOLATION, which Rust doesn't map to PermissionDenied.
-    #[cfg(unix)]
-    assert_eq!(io.kind(), std::io::ErrorKind::PermissionDenied, "{err:#}");
-    #[cfg(windows)]
-    assert!(io.to_string().contains("os error 32"), "{err:#}");
-    assert!(!dir.path().join("out/Game.rgss2a.tmp").exists());
-    assert_eq!(fs::read(&output).unwrap(), b"old");
-}
-
-#[test]
-fn failed_rename_leaves_no_temp_file() {
-    let dir = tempdir().unwrap();
-    let input = sample_game(dir.path());
-    let output = dir.path().join("out");
-    // The archive path is a directory, so the rename over it fails after the temp file is written.
-    fs::create_dir_all(output.join("Game.rgss2a")).unwrap();
-    let dirs = ["data".to_string()];
-
-    let err = execute_encrypt(
-        &input,
-        Some(&output),
-        ArchiveEngine::Vx,
-        dirs.iter(),
-        UTF_8,
-        &b"Y\n"[..],
-    )
-    .unwrap_err();
-
-    assert!(err.downcast_ref::<std::io::Error>().is_some(), "{err:#}");
-    assert!(!output.join("Game.rgss2a.tmp").exists());
-}
-
-#[test]
-fn wording_keeps_each_command_text() {
-    let archive_skip = Wording::Archive.skipped_entry(UTF_8, b"x.png");
-    let read_skip = Wording::Read.skipped_entry(UTF_8, b"x.png");
-    assert!(archive_skip.contains("UTF-8"), "{archive_skip}");
-    assert!(archive_skip.contains("x.png"), "{archive_skip}");
-    assert!(read_skip.contains("UTF-8"), "{read_skip}");
-    assert!(read_skip.contains("x.png"), "{read_skip}");
-    assert_ne!(archive_skip, read_skip);
-
-    let path = Path::new("out/a.png");
-    let expected_path = path.display().to_string();
-    let archive_err = Wording::Archive.write_error(path);
-    let read_err = Wording::Read.write_error(path);
-    assert!(archive_err.contains(&expected_path), "{archive_err}");
-    assert!(read_err.contains(&expected_path), "{read_err}");
-    assert_ne!(archive_err, read_err);
 }
 
 #[test]
@@ -472,9 +354,10 @@ fn decrypt_missing_input_is_an_error() {
 
 #[test]
 fn archive_encoding_must_be_ascii_compatible_and_encodable() {
-    assert!(parse_archive_encoding("shift_jis").is_ok());
-    assert!(parse_archive_encoding("utf-16le").is_err());
-    assert!(parse_archive_encoding("not-a-codepage").is_err());
+    assert!(crate::parse_encoding("shift_jis").is_ok());
+    assert!(crate::parse_encoding("utf-16le").is_err());
+    assert!(crate::parse_encoding("iso-2022-jp").is_err());
+    assert!(crate::parse_encoding("not-a-codepage").is_err());
 }
 
 #[test]
@@ -852,16 +735,7 @@ fn pass2_payload_read_failure_removes_partial_output_and_reports_io_error() {
     };
     let output = dir.path().join("out");
 
-    let err = extract_entries(
-        &mut reader,
-        &output,
-        UTF_8,
-        None,
-        "output directory",
-        Wording::Archive,
-        None,
-    )
-    .unwrap_err();
+    let err = extract_entries(&mut reader, &output, UTF_8, None, "output directory", None).unwrap_err();
 
     assert_eq!(
         err.downcast_ref::<io::Error>().map(io::Error::kind),
@@ -875,39 +749,24 @@ fn pass2_payload_read_failure_removes_partial_output_and_reports_io_error() {
 fn extract_entries_maps_archive_and_io_decode_errors() {
     let dir = tempdir().unwrap();
     let mut bad = std::io::Cursor::new(b"not an rgss archive".to_vec());
-    let err = extract_entries(
-        &mut bad,
-        dir.path(),
-        UTF_8,
-        None,
-        "output directory",
-        Wording::Archive,
-        None,
-    )
-    .unwrap_err();
+    let err = extract_entries(&mut bad, dir.path(), UTF_8, None, "output directory", None).unwrap_err();
     assert!(err.downcast_ref::<rpgmad_lib::ExtractError>().is_some(), "{err:#}");
 
+    #[allow(clippy::items_after_statements)]
     struct FailingReader;
+    #[allow(clippy::items_after_statements)]
     impl Read for FailingReader {
         fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
             Err(io::Error::new(io::ErrorKind::BrokenPipe, "stream broke"))
         }
     }
+    #[allow(clippy::items_after_statements)]
     impl Seek for FailingReader {
         fn seek(&mut self, _pos: io::SeekFrom) -> io::Result<u64> {
             Ok(0)
         }
     }
-    let err = extract_entries(
-        &mut FailingReader,
-        dir.path(),
-        UTF_8,
-        None,
-        "output directory",
-        Wording::Archive,
-        None,
-    )
-    .unwrap_err();
+    let err = extract_entries(&mut FailingReader, dir.path(), UTF_8, None, "output directory", None).unwrap_err();
     assert_eq!(
         err.downcast_ref::<io::Error>().map(io::Error::kind),
         Some(io::ErrorKind::BrokenPipe)
@@ -955,16 +814,7 @@ fn extract_entries_with_nothing_planned_skips_rewind() {
         seeks: 0,
     };
     let mut wanted = HashSet::from(["missing.png".to_string()]);
-    let skipped = extract_entries(
-        &mut spy,
-        &output,
-        UTF_8,
-        Some(&mut wanted),
-        "output directory",
-        Wording::Archive,
-        None,
-    )
-    .unwrap();
+    let skipped = extract_entries(&mut spy, &output, UTF_8, Some(&mut wanted), "output directory", None).unwrap();
 
     assert_eq!(skipped, 1);
     assert_eq!(spy.seeks, 0);
@@ -995,7 +845,9 @@ fn source_reader_detects_size_changes_and_names_read_errors() {
     assert_eq!(err.kind(), io::ErrorKind::Other, "{err}");
     assert!(err.to_string().contains("Data/Actors.rvdata2"), "{err}");
 
+    #[allow(clippy::items_after_statements)]
     struct FailingStream;
+    #[allow(clippy::items_after_statements)]
     impl Read for FailingStream {
         fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
             Err(io::Error::new(io::ErrorKind::BrokenPipe, "disk read failed"))
@@ -1027,4 +879,108 @@ fn parent_dir_creation_failure_includes_target_path() {
     let err = execute_decrypt(archive, Some(output), HashSet::new(), UTF_8).unwrap_err();
 
     assert!(err.to_string().contains("Actors.rvdata2"), "{err:#}");
+}
+
+#[test]
+fn encrypt_resolves_nested_additional_dirs_ignoring_case() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("game");
+    let nested = input.join("Graphics/Pictures/title.png");
+    fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    fs::write(&nested, b"png bytes").unwrap();
+
+    let output = dir.path().join("out");
+    let dirs = ["graphics/pictures".to_string()];
+    execute_encrypt(
+        &input,
+        Some(&output),
+        ArchiveEngine::Vx,
+        dirs.iter(),
+        UTF_8,
+        std::io::empty(),
+    )
+    .unwrap();
+
+    let extracted = dir.path().join("extracted");
+    execute_decrypt(
+        output.join(ArchiveEngine::Vx.archive_name()),
+        Some(extracted.clone()),
+        HashSet::new(),
+        UTF_8,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(extracted.join("Graphics/Pictures/title.png")).unwrap(),
+        b"png bytes"
+    );
+}
+
+#[test]
+fn decrypt_searches_directory_with_archive_extension() {
+    let dir = tempdir().unwrap();
+    let folder = dir.path().join("Fake.rgss3a");
+    fs::create_dir_all(&folder).unwrap();
+    write_test_archive(
+        &folder.join("Game.rgss3a"),
+        &[(&b"Data\\Actors.rvdata2"[..], &b"actors"[..])],
+        Engine::Vxace,
+    );
+    let out = dir.path().join("out");
+    execute_decrypt(folder, Some(out.clone()), HashSet::new(), UTF_8).unwrap();
+    assert_eq!(fs::read(out.join("Data/Actors.rvdata2")).unwrap(), b"actors");
+}
+
+#[test]
+fn decrypt_wanted_extracts_first_matching_duplicate_and_reports_missing() {
+    let dir = tempdir().unwrap();
+    let archive = dir.path().join("Game.rgss3a");
+    write_test_archive(
+        &archive,
+        &[
+            (&b"Data\\Actors.rvdata2"[..], &b"old"[..]),
+            (&b"data\\ACTORS.rvdata2"[..], &b"new"[..]),
+        ],
+        Engine::Vxace,
+    );
+    let out = dir.path().join("out");
+    let mut wanted = HashSet::from([fold_case("Data/Actors.rvdata2"), fold_case("Data/Missing.rvdata2")]);
+
+    let mut reader = File::open(&archive).unwrap();
+    extract_entries(
+        &mut reader,
+        &out,
+        UTF_8,
+        Some(&mut wanted),
+        "output directory",
+        Some(&archive),
+    )
+    .unwrap();
+    assert_eq!(fs::read(out.join("Data/Actors.rvdata2")).unwrap(), b"old");
+    assert_eq!(wanted, HashSet::from([fold_case("Data/Missing.rvdata2")]));
+}
+
+#[test]
+fn encrypt_checks_empty_before_prompt() {
+    use std::io::Cursor;
+
+    let dir = tempdir().unwrap();
+    let empty = dir.path().join("empty");
+    let out = dir.path().join("out");
+    fs::create_dir_all(&empty).unwrap();
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("Game.rgss2a"), b"existing").unwrap();
+
+    let dirs = ["Data".to_owned()];
+
+    // Empty input must fail before reading confirmation.
+    let err = execute_encrypt(
+        &empty,
+        Some(&out),
+        ArchiveEngine::Vx,
+        dirs.iter(),
+        UTF_8,
+        Cursor::new(b""),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("Nothing to encrypt"), "{err}");
 }

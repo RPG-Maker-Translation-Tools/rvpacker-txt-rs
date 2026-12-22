@@ -87,13 +87,13 @@ fn reads_and_splices_without_touching_the_rest() {
     assert_eq!(doc.as_str(doc.member(root, "b").unwrap()), Some("x\"yé😀"));
 
     let c = doc.member(root, "c").unwrap();
-    doc.set_string(c, "new \"line\"\n".to_owned());
-    assert_eq!(doc.as_str(c), Some("new \"line\"\n"));
+    doc.set_string(c, "new \"line\"\n\u{8}\u{c}\u{1}".to_owned());
+    assert_eq!(doc.as_str(c), Some("new \"line\"\n\u{8}\u{c}\u{1}"));
 
     let written = String::from_utf8(doc.into_bytes()).unwrap();
     assert_eq!(
         written,
-        r#"{ "a": [1, -2.5e3, true, null], "b" : "x\"y\u00e9\ud83d\ude00", "c": "new \"line\"\n" }"#
+        r#"{ "a": [1, -2.5e3, true, null], "b" : "x\"y\u00e9\ud83d\ude00", "c": "new \"line\"\n\b\f\u0001" }"#
     );
 }
 
@@ -120,6 +120,12 @@ fn rejects_malformed_input() {
         b"\"\\",
         b"[-]",
         b"-",
+        b"1.",
+        b"1e",
+        b"1e+",
+        b"\"\\q\"",
+        b"",
+        b"[\"\xff\"]",
     ] {
         assert!(
             JsonDoc::parse(bad.to_vec()).is_err(),

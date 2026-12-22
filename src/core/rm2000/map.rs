@@ -1,3 +1,22 @@
+//! 2000/2003 maps, which share one `maps.txt`.
+//!
+//! Read the map tree once, then call `begin_rm2k_maps`, `process_rm2k_map` per map and `finish_rm2k_maps` on
+//! [`Base`](crate::core::Base).
+//!
+//! ```no_run
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let tree = std::fs::read("Game/RPG_RT.lmt").unwrap();
+//! let map = std::fs::read("Game/Map0001.lmu").unwrap();
+//! let tree = rm2k::file::load_tree_map(&tree).unwrap().value;
+//!
+//! let mut base = Base::new(Mode::read(), EngineType::RM2K);
+//! base.begin_rm2k_maps(None)?;
+//! base.process_rm2k_map("Map0001.lmu", &map, &tree)?;
+//! let rows = base.finish_rm2k_maps();
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::{super::CustomReplace, super::translation::event_header_lines, Base, load_lcf};
 use crate::{
     CommentPos, ProcessedData,
@@ -9,10 +28,10 @@ use rm2k::{
     rpg::{MapInfo, TreeMap},
 };
 
-/// Precomputed `RPG_RT.lmt` map-id and tree-order lookup tables, cached on [`Base`] across a run of maps.
+/// Precomputed `RPG_RT.lmt` map-id and tree-order lookup tables, cached by [`Processor`](crate::Processor) across a run of maps.
 pub struct Rm2kTreeIndex {
     /// Map id to its position in `tree.maps`. The first of a repeated id wins.
-    by_id: HashMap<i64, usize>,
+    by_id: HashMap<i32, usize>,
     /// Map id to its position in `tree.tree_order`, likewise.
     order: HashMap<i32, usize>,
 }
@@ -23,7 +42,7 @@ impl Rm2kTreeIndex {
         let mut order = HashMap::with_capacity(tree.tree_order.len());
 
         for (position, info) in tree.maps.iter().enumerate() {
-            by_id.entry(i64::from(info.id)).or_insert(position);
+            by_id.entry(info.id).or_insert(position);
         }
 
         for (position, &id) in tree.tree_order.iter().enumerate() {
@@ -47,7 +66,7 @@ impl<'t, 'i, 'a> Rm2kTree<'t, 'i, 'a> {
 
     /// The tree entry of map `id` and the map's position in the tree order, or [`None`] for a map the tree doesn't list.
     fn info(&self, id: u32) -> Option<(&'t MapInfo<'a>, usize)> {
-        let info = &self.tree.maps[*self.index.by_id.get(&i64::from(id))?];
+        let info = self.tree.maps.get(*self.index.by_id.get(&(id as i32))?)?;
         Some((info, self.index.order.get(&info.id).copied().unwrap_or_default()))
     }
 
@@ -124,13 +143,10 @@ impl Base {
             return Err(Error::MapsNotBegun);
         }
 
-        let index = self.rm2k_tree.take().unwrap_or_else(|| Rm2kTreeIndex::indexed(tree));
+        let index = Rm2kTreeIndex::indexed(tree);
         let id = Self::parse_map_id(filename);
-        let saved = {
-            let tree_ref = Rm2kTree::new(tree, &index);
-            self.process_parsed_rm2k_map(id, content, &tree_ref, None)
-        };
-        self.rm2k_tree = Some(index);
+        let tree_ref = Rm2kTree::new(tree, &index);
+        let saved = self.process_parsed_rm2k_map(id, content, &tree_ref, None);
 
         Ok(saved?.map(ProcessedData::RPGMData))
     }
@@ -138,14 +154,7 @@ impl Base {
     /// Whether [`Base::process_parsed_rm2k_map`] will get as far as walking map `id`, so a caller walking maps ahead
     /// of time can skip the rest. Read-only, so it can be asked from several threads at once.
     pub(crate) fn rm2k_map_needs_walk(&self, id: u32, tree: &Rm2kTree<'_, '_, '_>) -> bool {
-        tree.lists(id)
-            && !self.mode.is_purge()
-            && !self.map_unwritable(id)
-            && !self.skip_maps.contains(&id)
-            && !self
-                .skip_events
-                .get(&self.file_type)
-                .is_some_and(|ids| ids.contains(&id))
+        tree.lists(id) && self.map_needs_work(id)
     }
 
     /// Parses and walks one map with `self` only borrowed, so several maps can be walked at once: patches and
@@ -166,7 +175,7 @@ impl Base {
                 continue;
             }
 
-            if self.map_events && !self.mode.is_write() {
+            if self.effective_map_events() && !self.mode.is_write() {
                 let event_name = self.decode_text(event.name.as_bytes());
                 let event_name = event_name.normalize();
 
@@ -195,10 +204,12 @@ impl Base {
             }
         }
 
+        let decode_error = Self::take_thread_decode_error();
         let mut saved = Vec::new();
 
-        // A map nothing will be written for (see process_parsed_rm2k_map) isn't worth serializing.
-        if self.mode.is_write() && visited && walker.hits.get() > 0 {
+        // A map nothing will be written for (see process_parsed_rm2k_map), or one that failed to decode/encode, isn't
+        // worth serializing.
+        if self.mode.is_write() && visited && walker.hits.get() > 0 && decode_error.is_none() {
             let opt = SaveOpt { preserve_header: true };
 
             // `Vec<u8>` is a statically infallible `Sink`.
@@ -211,7 +222,7 @@ impl Base {
             visited,
             lookup_hits: walker.hits.get(),
             saved,
-            decode_error: Self::take_thread_decode_error(),
+            decode_error,
         })
     }
 
@@ -234,7 +245,7 @@ impl Base {
             return Ok(None);
         };
 
-        if self.get_translation_map(id).is_break() || self.map_unwritable(id) {
+        if self.map_unwritable(id) || self.get_translation_map(id).is_break() {
             return Ok(None);
         }
 
@@ -252,8 +263,6 @@ impl Base {
         if self.mode.is_write() && walk.lookup_hits == 0 {
             return Ok(None);
         }
-
-        Self::take_decode_error()?;
 
         if !walk.visited {
             return Ok(None);

@@ -1,3 +1,18 @@
+//! MV and MZ plugin parameters.
+//!
+//! [`Base::process_plugins`] takes the content of `js/plugins.js`.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let plugins = br#"var $plugins =
+//! [{"name":"Greeting","status":true,"description":"","parameters":{"Text":"Hello there"}}];"#;
+//! let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+//! let rows = base.process_plugins(plugins, None)?.expect("one parameter");
+//! assert!(std::str::from_utf8(rows.as_ref()).unwrap().contains("Hello there<#>"));
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::Base;
 use crate::{
     CommentPos, ProcessedData,
@@ -5,33 +20,30 @@ use crate::{
     json_doc::{JsonDoc, NodeId},
     types::{Error, RPGMFileType},
 };
-use regex::Regex;
+use regex::RegexSet;
 use std::{borrow::Cow, sync::LazyLock};
 
-// The literal patterns stay regexes, so the array keeps one type.
-#[allow(clippy::trivial_regex)]
-static PLUGINS_REGEXPS: LazyLock<[Regex; 11]> = LazyLock::new(|| {
-    [
-        Regex::new(r"^(name|description|Window Width|Window Height|ATTENTION!!!|Shown Elements|Width|Outline Color|Command Alignment|Command Position|Command Rows|Chinese Font|Korean Font|Default Font|Text Align|Scenes To Draw|displacementImage|Turn Alignment|Buff Formula|Counter Alignment|Default Width|Face Indent|Fast Forward Key|Font Name|Font Name CH|Font Name KR|Name Box Padding|Name Box Added Text|Critical Rate Formula|Critical Multplier Formula|Flat Critical Formula|Default SE|---List---|Button Events List|Kill Switch|Ex Turn Image|Ex Turn Name Color|Non Ex Turn Name Color|Option menu entry|Add to options|Default Ambient Light|Reset Lights|Gab Font Name|Escape Ratio|Translated Format|Default Sound|Action Speed|Default System|Untranslated Format|Default Format|Victory Screen Level Sound|Warning Side Battle UI|Weapon Swap Text Hit|Weapon Swap Text Critical|Weapon Swap Command|Weapon Swap Text Evasion|alwaysDash|renderingMode|Attributes Command|Attributes Column 1|Attributes Column 2|Attributes Column 3|Warning OTB|Present Settings)$").expect("valid regex"),
-        Regex::new(r"^Folder.*\w$").expect("valid regex"),
-        Regex::new(r"[XY]$").expect("valid regex"),
-        Regex::new(r"BGM").expect("valid regex"),
-        Regex::new(r"Label").expect("valid regex"),
-        Regex::new(r"^Custom \w").expect("valid regex"),
-        Regex::new(r"^outlineColor").expect("valid regex"),
-        Regex::new(r"^(Menu|Item|Skill|Equip|Status|Save|Options|End).*(Background|Motion)$").expect("valid regex"),
-        Regex::new(r"^Menu \w").expect("valid regex"),
-        Regex::new(r"^(MHP|MMP|ATK|DEF|MAT|MDF|AGI|LUK).*(Formula|Maximum|Minimum|Effect|Color)$").expect("valid regex"),
-        Regex::new(r"^Damage\w*$").expect("valid regex"),
-    ]
+static PLUGINS_REGEXPS: LazyLock<RegexSet> = LazyLock::new(|| {
+    RegexSet::new([
+        r"^(name|description|Window Width|Window Height|ATTENTION!!!|Shown Elements|Width|Outline Color|Command Alignment|Command Position|Command Rows|Chinese Font|Korean Font|Default Font|Text Align|Scenes To Draw|displacementImage|Turn Alignment|Buff Formula|Counter Alignment|Default Width|Face Indent|Fast Forward Key|Font Name|Font Name CH|Font Name KR|Name Box Padding|Name Box Added Text|Critical Rate Formula|Critical Multplier Formula|Flat Critical Formula|Default SE|---List---|Button Events List|Kill Switch|Ex Turn Image|Ex Turn Name Color|Non Ex Turn Name Color|Option menu entry|Add to options|Default Ambient Light|Reset Lights|Gab Font Name|Escape Ratio|Translated Format|Default Sound|Action Speed|Default System|Untranslated Format|Default Format|Victory Screen Level Sound|Warning Side Battle UI|Weapon Swap Text Hit|Weapon Swap Text Critical|Weapon Swap Command|Weapon Swap Text Evasion|alwaysDash|renderingMode|Attributes Command|Attributes Column 1|Attributes Column 2|Attributes Column 3|Warning OTB|Present Settings)$",
+        r"^Folder.*\w$",
+        r"[XY]$",
+        r"BGM",
+        r"Label",
+        r"^Custom \w",
+        r"^outlineColor",
+        r"^(Menu|Item|Skill|Equip|Status|Save|Options|End).*(Background|Motion)$",
+        r"^Menu \w",
+        r"^(MHP|MMP|ATK|DEF|MAT|MDF|AGI|LUK).*(Formula|Maximum|Minimum|Effect|Color)$",
+        r"^Damage\w*$",
+    ])
+    .expect("valid regex set")
 });
 
 /// See [`super::fuzz_warm_up`].
 #[cfg(any(fuzzing, feature = "fuzzing"))]
 pub(super) fn warm_up() {
-    for regex in &*PLUGINS_REGEXPS {
-        let _ = regex.is_match("");
-    }
+    let _ = PLUGINS_REGEXPS.is_match("");
 }
 
 const MAX_NESTING: usize = 256;
@@ -86,18 +98,23 @@ impl Base {
         self.file_type = RPGMFileType::Plugins;
         self.initialize_translation(translation)?;
 
+        if self.mode.is_purge() {
+            return Ok(Some(self.finish_translation()));
+        }
+
         // Plugins content should be like `plugins = [...]`, after any comments and `var $plugins`. Comments above it are
         // skipped so a `=` or `plugins` inside a comment does not hijack the slice.
-        let text = std::str::from_utf8(content).map_err(|_| Error::InvalidPlugins("expected `plugins = [...]`"))?;
+        let text = std::str::from_utf8(content).map_err(|_| Error::InvalidPlugins("file is not valid UTF-8"))?;
         let equals = find_plugins_equals(text).ok_or(Error::InvalidPlugins("expected `plugins = [...]`"))?;
+        let array_start = skip_ws_and_comments(text.as_bytes(), equals + 1);
 
         // Only the array is parsed; whatever surrounds it, a trailing comment included, is written back as it was.
-        let array_end = find_value_end(text.as_bytes(), equals + 1).unwrap_or_else(|| {
+        let array_end = find_value_end(text.as_bytes(), array_start).unwrap_or_else(|| {
             text.trim_end_matches(|char: char| char == ';' || char.is_whitespace())
                 .len()
-                .max(equals + 1)
+                .max(array_start)
         });
-        let mut doc = JsonDoc::parse(text.as_bytes()[equals + 1..array_end].to_vec())?;
+        let mut doc = JsonDoc::parse(text.as_bytes()[array_start..array_end].to_vec())?;
         let root = doc.root();
 
         if !doc.is_array(root) {
@@ -116,17 +133,33 @@ impl Base {
             names.push(name.to_owned());
         }
 
+        // Collect translatable leaves once so empty plugins don't claim a same-named section's id in `ids_by_name`.
+        let mut leaves_per_plugin: Vec<Vec<NodeId>> = Vec::with_capacity(plugin_nodes.len());
+        for &plugin in &plugin_nodes {
+            let mut leaves = Vec::new();
+            collect_plugin_leaves(&doc, None, plugin, 0, &mut leaves)?;
+            leaves_per_plugin.push(leaves);
+        }
+
         // A plugin has no id of its own, so it takes the id of the section with its name: a plugin inserted into the
         // game must not shift every translation after it.
-        let ids = self.ids_by_name(names.iter().map(String::as_str));
+        let ids = self.ids_by_name(
+            names
+                .iter()
+                .zip(&leaves_per_plugin)
+                .map(|(name, leaves)| (name.as_str(), !leaves.is_empty())),
+        );
         let mut processed = false;
 
-        for ((plugin, name), id) in plugin_nodes.into_iter().zip(&names).zip(ids) {
-            if self.get_translation_map(id).is_break() {
-                if self.mode.is_purge() {
+        for ((leaves, name), id) in leaves_per_plugin.into_iter().zip(&names).zip(ids) {
+            if leaves.is_empty() {
+                if !self.mode.is_write() && !self.is_skipped_section(id) {
                     processed = true;
                 }
+                continue;
+            }
 
+            if self.get_translation_map(id).is_break() {
                 continue;
             }
 
@@ -135,9 +168,24 @@ impl Base {
             if self.mode.is_read() {
                 self.update_metadata(id, &[(CommentPos::Name, name)]);
             }
-            self.parse_plugin(&mut doc, None, plugin, 0)?;
-
-            if !self.mode.is_write() {
+            if self.mode.is_write() {
+                let mut patches = Vec::new();
+                for node in leaves {
+                    if let Some(value_string) = doc.as_str(node)
+                        && let Some(entry) = self.get_key(value_string)
+                    {
+                        patches.push((node, entry.translation.to_string()));
+                    }
+                }
+                for (node, translated) in patches {
+                    doc.set_string(node, translated);
+                }
+            } else {
+                for node in leaves {
+                    if let Some(value_string) = doc.as_str(node) {
+                        self.insert_string(Cow::Borrowed(value_string));
+                    }
+                }
                 self.flush_translation(id);
             }
         }
@@ -151,94 +199,142 @@ impl Base {
         }
 
         let patched = doc.into_bytes();
-        let mut output = Vec::with_capacity(equals + 1 + patched.len() + text.len() - array_end);
+        let mut output = Vec::with_capacity(array_start + patched.len() + text.len() - array_end);
 
-        output.extend_from_slice(&content[..=equals]);
+        output.extend_from_slice(&content[..array_start]);
         output.extend_from_slice(&patched);
         output.extend_from_slice(&content[array_end..]);
 
         Ok(Some(ProcessedData::RPGMData(output)))
     }
+}
 
-    fn parse_plugin(&mut self, doc: &mut JsonDoc, key: Option<&str>, node: NodeId, depth: usize) -> Result<(), Error> {
-        if depth > MAX_NESTING {
-            return Err(Error::InvalidPlugins("plugin parameters are nested too deeply"));
-        }
-
-        let is_invalid_key = |key: Option<&str>| {
-            let Some(key_string) = key else {
-                return false;
-            };
-
-            if key_string.starts_with("LATIN") {
-                false
-            } else {
-                PLUGINS_REGEXPS.iter().any(|re| re.is_match(key_string))
-            }
-        };
-
-        if let Some(value_string) = doc.as_str(node) {
-            if is_invalid_key(key) || value_string.trim().is_empty() {
-                return Ok(());
-            }
-
-            if !(is_only_symbols_or_digits(value_string)
-                || ["true", "false", "none", "time", "off"].contains(&value_string)
-                || value_string.starts_with("this.")
-                    && value_string.chars().nth(5).is_some_and(char::is_alphabetic)
-                    && value_string.ends_with(')')
-                || value_string.starts_with("rgba"))
-                || key.is_some_and(|x| x.starts_with("LATIN"))
-            {
-                if self.mode.is_write() {
-                    let translated = self.get_key(value_string).map(|entry| entry.translation.to_string());
-
-                    if let Some(translated) = translated {
-                        doc.set_string(node, translated);
-                    }
-                } else {
-                    self.insert_string(Cow::Borrowed(value_string));
-                }
-            }
-        } else if doc.is_array(node) {
-            for index in 0..doc.len(node) {
-                if let Some(child) = doc.at(node, index) {
-                    self.parse_plugin(doc, None, child, depth + 1)?;
-                }
-            }
-        } else {
-            let members: Vec<(String, NodeId)> = doc.owned_members(node);
-
-            for (key, child) in members {
-                self.parse_plugin(doc, Some(&key), child, depth + 1)?;
-            }
-        }
-
-        Ok(())
+fn collect_plugin_leaves(
+    doc: &JsonDoc,
+    key: Option<&str>,
+    node: NodeId,
+    depth: usize,
+    out: &mut Vec<NodeId>,
+) -> Result<(), Error> {
+    if depth > MAX_NESTING {
+        return Err(Error::InvalidPlugins("plugin parameters are nested too deeply"));
     }
+
+    if let Some(value_string) = doc.as_str(node) {
+        if is_translatable_plugin_value(key, value_string) {
+            out.push(node);
+        }
+    } else if doc.is_array(node) {
+        for index in 0..doc.len(node) {
+            if let Some(child) = doc.at(node, index) {
+                collect_plugin_leaves(doc, None, child, depth + 1, out)?;
+            }
+        }
+    } else {
+        let mut seen = crate::types::IndexMapGx::<&str, NodeId>::default();
+        for (key, child) in doc.members(node) {
+            seen.insert(key, child);
+        }
+        for (key, child) in seen {
+            collect_plugin_leaves(doc, Some(key), child, depth + 1, out)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn is_invalid_plugin_key(key: Option<&str>) -> bool {
+    let Some(key_string) = key else {
+        return false;
+    };
+
+    if key_string.starts_with("LATIN") {
+        false
+    } else {
+        PLUGINS_REGEXPS.is_match(key_string)
+    }
+}
+
+fn is_translatable_plugin_value(key: Option<&str>, value_string: &str) -> bool {
+    if is_invalid_plugin_key(key) || value_string.trim().is_empty() {
+        return false;
+    }
+
+    !(is_only_symbols_or_digits(value_string)
+        || ["true", "false", "none", "time", "off"].contains(&value_string)
+        || value_string.starts_with("this.")
+            && value_string.chars().nth(5).is_some_and(char::is_alphabetic)
+            && value_string.ends_with(')')
+        || value_string.starts_with("rgba"))
+        || key.is_some_and(|x| x.starts_with("LATIN"))
+}
+
+fn skip_comment(bytes: &[u8], index: usize) -> Option<usize> {
+    if bytes[index..].starts_with(b"//") {
+        Some(memchr::memchr(b'\n', &bytes[index..]).map_or(bytes.len(), |end| index + end + 1))
+    } else if bytes[index..].starts_with(b"/*") {
+        Some(
+            bytes[index + 2..]
+                .windows(2)
+                .position(|pair| pair == b"*/")
+                .map_or(bytes.len(), |end| index + 2 + end + 2),
+        )
+    } else {
+        None
+    }
+}
+
+fn skip_ws_and_comments(bytes: &[u8], mut index: usize) -> usize {
+    while index < bytes.len() {
+        if bytes[index].is_ascii_whitespace() {
+            index += 1;
+        } else if let Some(next) = skip_comment(bytes, index) {
+            index = next;
+        } else {
+            break;
+        }
+    }
+
+    index
 }
 
 fn find_plugins_equals(text: &str) -> Option<usize> {
     let bytes = text.as_bytes();
     let mut index = 0;
+    let mut in_quote: Option<u8> = None;
 
     while index < bytes.len() {
-        if bytes[index..].starts_with(b"//") {
-            index = memchr::memchr(b'\n', &bytes[index..]).map_or(bytes.len(), |end| index + end + 1);
-        } else if bytes[index..].starts_with(b"/*") {
-            index = bytes[index + 2..]
-                .windows(2)
-                .position(|pair| pair == b"*/")
-                .map_or(bytes.len(), |end| index + 2 + end + 2);
+        if let Some(quote) = in_quote {
+            if bytes[index] == b'\\' {
+                index = (index + 2).min(bytes.len());
+                continue;
+            }
+            if bytes[index] == quote {
+                in_quote = None;
+            }
+            index += 1;
+            continue;
+        }
+
+        if matches!(bytes[index], b'"' | b'\'') {
+            in_quote = Some(bytes[index]);
+            index += 1;
+        } else if let Some(next) = skip_comment(bytes, index) {
+            index = next;
         } else if bytes[index..].starts_with(b"plugins") {
             let prev_ok = index == 0
                 || bytes[..index].ends_with(b"\xef\xbb\xbf")
                 || bytes[index - 1].is_ascii_whitespace()
                 || matches!(bytes[index - 1], b'$' | b';' | b'/');
             let after = index + "plugins".len();
-            let next_ok = bytes.get(after).is_none_or(|b| b.is_ascii_whitespace() || *b == b'=');
+            let next_ok = bytes
+                .get(after)
+                .is_none_or(|b| b.is_ascii_whitespace() || matches!(*b, b'=' | b'/'));
             if prev_ok && next_ok {
-                return bytes[after..].iter().position(|&b| b == b'=').map(|at| after + at);
+                let eq = skip_ws_and_comments(bytes, after);
+                if bytes.get(eq) == Some(&b'=') {
+                    return Some(eq);
+                }
             }
             index = after;
         } else {
@@ -254,7 +350,7 @@ fn find_plugins_equals(text: &str) -> Option<usize> {
 fn find_value_end(bytes: &[u8], from: usize) -> Option<usize> {
     let mut depth = 0_usize;
     let mut in_string = false;
-    let mut index = from;
+    let mut index = skip_ws_and_comments(bytes, from);
 
     while index < bytes.len() {
         match bytes[index] {

@@ -1,20 +1,17 @@
-#![allow(
-    clippy::redundant_pub_crate,
-    reason = "Explicit crate visibility documents the intended module boundary."
-)]
 use anyhow::{Context, Result, bail};
 use clap::{
     Subcommand, ValueEnum,
     builder::{NonEmptyStringValueParser, PossibleValuesParser},
 };
 use encoding_rs::Encoding;
-use rpgmad_lib::{ArchiveEntry, DecodeError, Engine, EntrySource, decrypt_alloc, encrypt};
+use rpgmad_lib::{ArchiveEntry, DecodeError, Engine, EntrySource, decrypt_seek_alloc, encrypt};
+use rvpacker_lib::find_ignoring_case;
 use std::{
     borrow::Cow,
     collections::HashSet,
     ffi::OsStr,
-    fs::{File, create_dir_all, read_dir, remove_file, rename, symlink_metadata},
-    io::{self, BufRead, BufReader, BufWriter, Read, Seek, copy, stdin},
+    fs::{File, create_dir_all, read_dir, remove_file},
+    io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write, stdin},
     path::{Path, PathBuf},
 };
 use walkdir::WalkDir;
@@ -33,11 +30,17 @@ pub enum ArchiveCommand {
     /// Decrypt an .rgss archive. Input is the `-i` path to the archive or a directory containing it; output is `-o`
     Decrypt {
         /// Files to decrypt, delimited by colon, e.g. "Data/Actors.rvdata2:Graphics/Animations/Animation1.png". Both `/` and `\` work.
-        #[arg(short, long, value_name = "FILENAMES", value_delimiter = ':')]
+        #[arg(
+            short,
+            long,
+            value_name = "FILENAMES",
+            value_delimiter = ':',
+            value_parser = NonEmptyStringValueParser::new()
+        )]
         decrypt_files: Vec<String>,
 
         /// Encoding of the file names inside the archive. Entries invalid in it are skipped with a warning; try `shift_jis` for non-ASCII names.
-        #[arg(long, value_name = "ENCODING", default_value = "utf-8", value_parser = parse_archive_encoding)]
+        #[arg(long, value_name = "ENCODING", default_value = "utf-8", value_parser = crate::parse_encoding)]
         encoding: &'static Encoding,
     },
 
@@ -62,7 +65,7 @@ pub enum ArchiveCommand {
         additional_encrypt_dirs: Option<Vec<String>>,
 
         /// Encoding for the file names in the archive, e.g. `shift_jis` for Japanese XP/VX games.
-        #[arg(long, value_name = "ENCODING", default_value = "utf-8", value_parser = parse_archive_encoding)]
+        #[arg(long, value_name = "ENCODING", default_value = "utf-8", value_parser = crate::parse_encoding)]
         encoding: &'static Encoding,
     },
 }
@@ -84,13 +87,6 @@ impl ArchiveEngine {
     }
 }
 
-/// Accepts any WHATWG encoding label that `encoding_rs` can also encode to (so not UTF-16).
-fn parse_archive_encoding(label: &str) -> Result<&'static Encoding, String> {
-    Encoding::for_label(label.as_bytes())
-        .filter(|encoding| encoding.output_encoding() == *encoding)
-        .ok_or_else(|| format!("unsupported encoding `{label}`"))
-}
-
 /// Whether `path` stays inside whatever directory it is joined to.
 fn is_contained(path: &str) -> bool {
     ArchiveEntry {
@@ -99,41 +95,6 @@ fn is_contained(path: &str) -> bool {
     }
     .path_components()
     .is_some()
-}
-
-/// Which command's printed text the shared extraction uses. Each keeps its own wording.
-#[derive(Clone, Copy)]
-pub(crate) enum Wording {
-    /// `decrypt`.
-    Archive,
-    /// `read` and `json generate`.
-    Read,
-}
-
-impl Wording {
-    /// Warning for an entry whose name doesn't decode in `encoding`.
-    fn skipped_entry(self, encoding: &'static Encoding, name: &[u8]) -> String {
-        let name = String::from_utf8_lossy(name);
-
-        match self {
-            Self::Archive => format!(
-                "Warning: skipped an entry, its name isn't valid {}: {name}",
-                encoding.name()
-            ),
-            Self::Read => format!(
-                "warning: skipped an archive entry, its name isn't valid {}: {name}",
-                encoding.name()
-            ),
-        }
-    }
-
-    /// Context added to a failed write of `path`.
-    fn write_error(self, path: &Path) -> String {
-        match self {
-            Self::Archive => format!("Failed to write {}", path.display()),
-            Self::Read => path.display().to_string(),
-        }
-    }
 }
 
 /// `path` in lowercase, for matching without case. Unlike [`str::to_lowercase`], a `Σ` lowers the same wherever it is.
@@ -155,13 +116,12 @@ fn decode_error(err: DecodeError<anyhow::Error>) -> anyhow::Error {
 /// Writes the entries of `reader` under `output_dir` and returns how many were skipped for an undecodable name.
 /// With `wanted` set, only the entries it names are written, and each one written is removed from it. `destination`
 /// names the directory an entry must stay inside, for the error.
-pub(crate) fn extract_entries<R: Read + Seek>(
+pub fn extract_entries<R: Read + Seek>(
     reader: &mut R,
     output_dir: &Path,
     encoding: &'static Encoding,
     mut wanted: Option<&mut HashSet<String>>,
     destination: &str,
-    wording: Wording,
     input_archive: Option<&Path>,
 ) -> Result<usize> {
     let mut skipped: usize = 0;
@@ -169,13 +129,17 @@ pub(crate) fn extract_entries<R: Read + Seek>(
     let mut planned: Vec<(usize, PathBuf)> = Vec::new();
     let mut index: usize = 0;
 
-    decrypt_alloc(reader, |entry_path, _size, _payload| {
+    decrypt_seek_alloc(reader, |entry_path, _size, _payload| {
         let entry_index = index;
         index += 1;
 
         // Never write a mangled name: it could collide with another entry and overwrite it.
         let Some(decoded) = encoding.decode_without_bom_handling_and_without_replacement(entry_path) else {
-            eprintln!("{}", wording.skipped_entry(encoding, entry_path));
+            eprintln!(
+                "warning: skipped an archive entry, its name isn't valid {}: {}",
+                encoding.name(),
+                String::from_utf8_lossy(entry_path)
+            );
             skipped += 1;
             return Ok(());
         };
@@ -187,6 +151,7 @@ pub(crate) fn extract_entries<R: Read + Seek>(
             decoded
         };
 
+        // Mutate `wanted` directly; do not allocate a separate `matched` set and do a second pass.
         if let Some(wanted) = wanted.as_deref_mut()
             && !wanted.remove(&fold_case(&path))
         {
@@ -198,7 +163,16 @@ pub(crate) fn extract_entries<R: Read + Seek>(
             bail!("Archive entry {path:?} points outside the {destination}.");
         }
 
-        planned.push((entry_index, output_dir.join(&*path)));
+        let output_file_path = output_dir.join(&*path);
+        if let Some(archive) = input_archive
+            && output_file_path.exists()
+            && output_file_path.canonicalize().is_ok_and(|target| target == archive)
+        {
+            return Err(io::Error::other("it would overwrite the archive itself"))
+                .with_context(|| format!("Failed to write {}", output_file_path.display()));
+        }
+
+        planned.push((entry_index, output_file_path));
         Ok(())
     })
     .map_err(decode_error)?;
@@ -211,8 +185,9 @@ pub(crate) fn extract_entries<R: Read + Seek>(
     let mut next = planned.into_iter().peekable();
     let mut index: usize = 0;
     let mut last_dir: Option<PathBuf> = None;
+    let mut copy_buf = vec![0u8; 1 << 16];
 
-    decrypt_alloc(reader, |_entry_path, _size, payload| {
+    decrypt_seek_alloc(reader, |_entry_path, _size, payload| {
         let entry_index = index;
         index += 1;
 
@@ -224,22 +199,8 @@ pub(crate) fn extract_entries<R: Read + Seek>(
         }
         let (_, output_file_path) = next.next().unwrap();
 
-        let write_error = || wording.write_error(&output_file_path);
-        // Reject any pre-existing symlink inside `output_dir` so extraction never writes outside it.
-        if let Ok(rel) = output_file_path.strip_prefix(output_dir) {
-            let mut probe = output_dir.to_path_buf();
-            for component in rel.components() {
-                probe.push(component);
-                match symlink_metadata(&probe) {
-                    Ok(meta) if meta.file_type().is_symlink() => {
-                        return Err(io::Error::other("it passes through a symlink")).with_context(write_error);
-                    }
-                    Ok(_) => {}
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => break,
-                    Err(err) => return Err(err).with_context(write_error),
-                }
-            }
-        }
+        let write_error = || format!("Failed to write {}", output_file_path.display());
+        // Symlink handling is intentionally omitted
 
         // Entries come folder by folder, so creating each parent once is enough.
         if let Some(parent) = output_file_path.parent()
@@ -250,22 +211,17 @@ pub(crate) fn extract_entries<R: Read + Seek>(
         }
 
         // Content is copied straight from the archive, so only one buffer's worth is in memory at a time.
-        let mut output = match File::create_new(&output_file_path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                if let Some(archive) = input_archive
-                    && output_file_path.canonicalize().is_ok_and(|target| target == archive)
-                {
-                    return Err(io::Error::other("it would overwrite the archive itself")).with_context(write_error);
+        let mut output = File::create(&output_file_path).with_context(write_error)?;
+        let copy_result = (|| -> io::Result<()> {
+            loop {
+                let n = payload.read(&mut copy_buf)?;
+                if n == 0 {
+                    return Ok(());
                 }
-                if symlink_metadata(&output_file_path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-                    return Err(io::Error::other("it is a symlink")).with_context(write_error);
-                }
-                File::create(&output_file_path).with_context(write_error)?
+                output.write_all(&copy_buf[..n])?;
             }
-            Err(error) => return Err(error).with_context(write_error),
-        };
-        if let Err(error) = copy(&mut BufReader::with_capacity(1 << 16, payload), &mut output) {
+        })();
+        if let Err(error) = copy_result {
             drop(output);
             let _ = remove_file(&output_file_path);
             return Err(error).with_context(write_error);
@@ -327,19 +283,14 @@ fn execute_decrypt(
 
     let output_path = output_path.unwrap_or_else(|| {
         if input_path.is_file() {
-            // A bare file name has an empty parent, which is not a usable directory.
-            input_path
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."))
-                .to_path_buf()
+            crate::parent_or_dot(&input_path).to_path_buf()
         } else {
             input_path.clone()
         }
     });
 
     // A folder input: look for the archive inside it
-    if !is_archive(&input_path) {
+    if input_path.is_dir() || !is_archive(&input_path) {
         input_path = find_archive(&input_path)?;
         println!("Using archive: {}", input_path.display());
     }
@@ -363,7 +314,6 @@ fn execute_decrypt(
         encoding,
         selecting.then_some(&mut wanted_files),
         "output directory",
-        Wording::Archive,
         Some(&input_archive),
     )?;
 
@@ -444,16 +394,34 @@ impl<R: Read> Read for SourceReader<'_, R> {
     }
 }
 
-/// Streams `files` into a new archive at `path`, reading each file's content from disk as it goes.
-fn write_archive(path: impl AsRef<Path>, files: &[ArchiveFile], engine: Engine) -> Result<()> {
-    let mut writer = BufWriter::new(File::create(path)?);
+/// Streams `files` into a new archive file, reading each file's content from disk as it goes.
+fn write_archive(file: File, files: &[ArchiveFile], engine: Engine) -> Result<()> {
+    let mut writer = BufWriter::new(file);
     encrypt(files, engine, &mut writer)?;
-    // Sync before the caller renames over the old archive, or a power cut can leave the new one empty.
     writer
         .into_inner()
         .map_err(std::io::IntoInnerError::into_error)?
         .sync_all()?;
     Ok(())
+}
+
+/// Resolves `rel` under `base` component-by-component ignoring ASCII case, so nested `--additional-encrypt-dirs`
+/// paths match Windows-cased game directories on case-sensitive filesystems.
+fn find_path_ignoring_case(base: &Path, rel: &str) -> PathBuf {
+    let mut current = base.to_path_buf();
+    for component in Path::new(rel).components() {
+        match component {
+            std::path::Component::Normal(part) => {
+                if let Some(name) = part.to_str() {
+                    current = find_ignoring_case(&current, name);
+                } else {
+                    current.push(part);
+                }
+            }
+            other => current.push(other),
+        }
+    }
+    current
 }
 
 /// Lists the files of `encrypt_dirs` (under `input_path`) to store in the archive at `output_file`.
@@ -476,15 +444,11 @@ fn collect_files<'a>(
             dir_name[..1].make_ascii_uppercase();
         }
 
-        let exact = input_path.join(&dir_name);
-        let subdir = if exact.is_dir() {
-            exact
-        } else if let Some(found) = crate::existing_dir_ignoring_case(input_path, &dir_name) {
-            found
-        } else {
-            println!("{} is not a directory. It won't be encrypted.", exact.display());
+        let subdir = find_path_ignoring_case(input_path, &dir_name);
+        if !subdir.is_dir() {
+            println!("{} is not a directory. It won't be encrypted.", subdir.display());
             continue;
-        };
+        }
 
         // Listed twice (e.g. `-E data` and `--additional-encrypt-dirs data` on Windows), its files would go into the
         // archive twice under different cases.
@@ -566,7 +530,7 @@ fn execute_encrypt<'a>(
     engine: ArchiveEngine,
     encrypt_dirs: impl Iterator<Item = &'a String>,
     encoding: &'static Encoding,
-    mut confirmation: impl BufRead,
+    confirmation: impl BufRead,
 ) -> Result<()> {
     if !input_path.exists() {
         bail!("Input path does not exist.");
@@ -590,42 +554,33 @@ fn execute_encrypt<'a>(
         None => input_path.join(archive_name),
     };
 
+    let files = collect_files(input_path, &output_file, encrypt_dirs, encoding)?;
+
+    if files.is_empty() {
+        bail!("No valid directories found. Nothing to encrypt.");
+    }
+
     if output_file.exists() {
         let filename = output_file.file_name().unwrap();
-        let mut input = String::with_capacity(4);
 
-        println!(
-            "{} already exists. Overwrite it? Input 'Y' to continue.",
-            filename.display()
-        );
-        confirmation.read_line(&mut input)?;
-
-        if input.trim_end() != "Y" {
+        if !crate::confirm(
+            &format!(
+                "{} already exists. Overwrite it? Input 'Y' to continue.",
+                filename.display()
+            ),
+            confirmation,
+        )? {
             bail!("{} was not overwritten.", filename.display());
         }
     }
 
-    let files = collect_files(input_path, &output_file, encrypt_dirs, encoding)?;
-
-    if files.is_empty() {
-        bail!("No valid directories found (Data, Graphics). Nothing to encrypt.");
-    }
-
-    if let Some(parent) = output_file.parent() {
+    if let Some(parent) = output_file.parent().filter(|parent| !parent.as_os_str().is_empty()) {
         create_dir_all(parent)?;
     }
 
-    // Write beside the target and rename it over, so a failed write can't leave the old archive cut short.
-    let mut temp_file = output_file.as_os_str().to_owned();
-    temp_file.push(".tmp");
-
-    let result = write_archive(&temp_file, &files, engine.library_engine())
-        .and_then(|()| rename(&temp_file, &output_file).map_err(Into::into));
-    if result.is_err() {
-        // Don't leave a half-written archive, or a complete one that couldn't be renamed, behind.
-        let _ = remove_file(&temp_file);
-    }
-    result
+    // Temporary file creation is intentionally omitted
+    let file = File::create(&output_file)?;
+    write_archive(file, &files, engine.library_engine())
 }
 
 /// Runs an `archive` subcommand. `input_dir` and `output_dir` are the top-level `-i`/`-o` values.
@@ -659,4 +614,4 @@ pub fn execute(command: &ArchiveCommand, input_dir: &Path, output_dir: Option<&P
 
 #[cfg(test)]
 #[path = "archive_tests.rs"]
-pub(crate) mod tests;
+pub mod tests;

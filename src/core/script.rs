@@ -1,3 +1,16 @@
+//! XP, VX and VX Ace Ruby scripts.
+//!
+//! [`Base::process_scripts`] takes the content of a `Scripts` data file and translates its string literals.
+//!
+//! ```no_run
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let scripts = std::fs::read("Data/Scripts.rvdata2").unwrap();
+//! let mut base = Base::new(Mode::read(), EngineType::VXAce);
+//! let rows = base.process_scripts(&scripts, None)?;
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::{Base, string_is_only_symbols};
 use crate::{
     CommentPos, ProcessedData,
@@ -20,12 +33,11 @@ use std::{
 };
 
 // Compiled once, on first use, and never on write, which doesn't filter.
-static SCRIPT_REGEXPS: LazyLock<[Regex; 5]> = LazyLock::new(|| {
+static SCRIPT_REGEXPS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
     [
         Regex::new(r"(Graphics|Data|Audio|Movies|System)\/.*\/?").expect("valid regex"),
         Regex::new(r"r[xv]data2?$").expect("valid regex"),
-        Regex::new(r".*\(").expect("valid regex"),
-        Regex::new(r"^([\d\p{P}+-]*|[\p{P}+-]&*)$").expect("valid regex"),
+        Regex::new(r"^[\d\p{P}+-]*$").expect("valid regex"),
         Regex::new(r"^(Actor<id>|ExtraDropItem|EquipLearnSkill|GameOver|Iconset|Window|true|false|MActor%d|[wr]b|\\f|\\n|\[[A-Z]*\])$")
             .expect("valid regex"),
     ]
@@ -40,18 +52,20 @@ pub(super) fn warm_up() {
 }
 
 /// `text` fit for a string literal quoted with `quote`: every `quote` in it that is not escaped already gets a
-/// backslash, or it would end the literal early.
+/// backslash, or it would end the literal early. Escape Ruby interpolation in double quotes too.
 pub(super) fn escape_quote(text: &str, quote: char) -> Cow<'_, str> {
     let trailing = text.as_bytes().iter().rev().take_while(|&&byte| byte == b'\\').count();
-    if !text.contains(quote) && trailing.is_multiple_of(2) {
+    if trailing.is_multiple_of(2) && !text.contains(quote) && (quote != '"' || !text.contains('#')) {
         return Cow::Borrowed(text);
     }
 
     let mut escaped = String::with_capacity(text.len() + 1);
     let mut backslashes = 0_usize;
 
-    for char in text.chars() {
-        if char == quote && backslashes.is_multiple_of(2) {
+    let mut chars = text.chars();
+    while let Some(char) = chars.next() {
+        let interpolation = char == '#' && quote == '"' && chars.as_str().starts_with(['{', '@', '$']);
+        if (char == quote || interpolation) && backslashes.is_multiple_of(2) {
             escaped.push('\\');
         }
 
@@ -64,6 +78,16 @@ pub(super) fn escape_quote(text: &str, quote: char) -> Cow<'_, str> {
     }
 
     Cow::Owned(escaped)
+}
+
+#[test]
+fn escapes_ruby_interpolation_only_in_double_quotes() {
+    assert_eq!(escape_quote("a #{b}", '"'), r"a \#{b}");
+    assert_eq!(
+        escape_quote(r"#@x #$x \#{x} \\#{x} #1", '"'),
+        r"\#@x \#$x \#{x} \\\#{x} #1"
+    );
+    assert_eq!(escape_quote("a #{b}", '\''), "a #{b}");
 }
 
 /// The most bytes all scripts together may inflate to.
@@ -107,6 +131,7 @@ impl Base {
     ///     Ok(())
     /// }
     /// ```
+    #[allow(clippy::too_many_lines)]
     pub fn process_scripts(
         &mut self,
         content: &[u8],
@@ -115,6 +140,10 @@ impl Base {
         self.reset();
         self.file_type = RPGMFileType::Scripts;
         self.initialize_translation(translation)?;
+
+        if self.mode.is_purge() {
+            return Ok(Some(self.finish_translation()));
+        }
 
         // Scripts.* never carries an encoding ivar's UTF-8 validity check
         // meaningfully - its zlib-compressed bodies are tagged UTF-8 by Ruby
@@ -129,22 +158,65 @@ impl Base {
         let mut processed = false;
 
         let script_ids: Vec<ValueId> = ValueRef::new(&arena, root).array().map(|v| v.id()).collect();
+        let contents = take(&mut scripts.contents);
+        let names = take(&mut scripts.names);
+
+        // Extract once so empty scripts don't claim a same-named section's id in `ids_by_name`.
+        let extracted_per_script: Vec<(Vec<String>, Vec<Range<usize>>)> = contents
+            .iter()
+            .map(|code| {
+                let (extracted_strings, ranges) = self.extract_strings(code);
+                if self.mode.is_write() {
+                    let kept_ranges = ranges
+                        .into_iter()
+                        .filter(|(s, _)| !s.trim().is_empty())
+                        .map(|(_, range)| range)
+                        .collect();
+                    (Vec::new(), kept_ranges)
+                } else {
+                    let kept_strings = extracted_strings
+                        .into_iter()
+                        .filter(|extracted| {
+                            !extracted.trim().is_empty()
+                                && !string_is_only_symbols(extracted)
+                                && !extracted.contains("@window")
+                                && !extracted.contains(r"\$game")
+                                && !extracted.starts_with(r"\\e")
+                                && !extracted.contains("ALPHAC")
+                                && !extracted.contains('_')
+                                && !extracted.contains('(')
+                                && !SCRIPT_REGEXPS.iter().any(|re| re.is_match(extracted))
+                        })
+                        .collect();
+                    (kept_strings, Vec::new())
+                }
+            })
+            .collect();
 
         // A script has no id of its own, so it takes the id of the section with its name: a script inserted into the
         // game must not shift every translation after it.
-        let ids = self.ids_by_name(scripts.names.iter().map(String::as_str));
+        let ids = self.ids_by_name(
+            names
+                .iter()
+                .zip(&extracted_per_script)
+                .map(|(name, (strings, ranges))| (name.as_str(), !strings.is_empty() || !ranges.is_empty())),
+        );
 
-        for (((script_element_id, script_name), code), id) in script_ids
+        for ((((script_element_id, script_name), code), (extracted_strings, ranges)), id) in script_ids
             .into_iter()
-            .zip(take(&mut scripts.names))
-            .zip(take(&mut scripts.contents))
+            .zip(names)
+            .zip(contents)
+            .zip(extracted_per_script)
             .zip(ids)
         {
-            if self.get_translation_map(id).is_break() {
-                if self.mode.is_purge() {
+            if extracted_strings.is_empty() && ranges.is_empty() {
+                if !self.mode.is_write() && !self.is_skipped_section(id) {
                     processed = true;
                 }
+                continue;
+            }
 
+            if self.get_translation_map(id).is_break() {
                 continue;
             }
 
@@ -153,13 +225,13 @@ impl Base {
             if self.mode.is_read() {
                 self.update_metadata(id, &[(CommentPos::Name, script_name.as_str())]);
             }
-            let (extracted_strings, ranges) = self.extract_strings(&code);
 
             if self.mode.is_write() {
                 let mut rewritten = String::new();
                 let mut copied = 0;
 
-                for (extracted, range) in ranges.into_iter().filter(|(s, _)| !s.trim().is_empty()) {
+                for range in ranges {
+                    let extracted = &code[range.clone()];
                     if let Some(translated) = self.get_key(extracted) {
                         if copied == 0 {
                             rewritten.reserve(code.len());
@@ -177,25 +249,29 @@ impl Base {
                     let encoded_code = self.encode_text(&rewritten);
                     let mut buf = Vec::with_capacity(encoded_code.len());
 
-                    ZlibEncoder::new(&mut buf, Compression::default())
-                        .write_all(&encoded_code)
-                        .unwrap();
+                    let mut encoder = ZlibEncoder::new(&mut buf, Compression::default());
+                    encoder.write_all(&encoded_code).unwrap();
+                    encoder.finish().unwrap();
 
-                    arena.set_array_bytes(script_element_id, 2, buf);
+                    if self.engine_type.is_vx_ace()
+                        && let Some(enc) = self.write_encoding.filter(|&e| e != encoding_rs::UTF_8)
+                    {
+                        let body_id = arena.push_str_with_encoding_name(buf, enc.name().as_bytes());
+                        arena.set_array_value(script_element_id, 2, body_id);
+
+                        // Keep script names that cannot be represented in the legacy codepage in UTF-8.
+                        let (name_bytes, _, unmappable) = enc.encode(&script_name);
+                        if !unmappable {
+                            let name_id =
+                                arena.push_str_with_encoding_name(name_bytes.into_owned(), enc.name().as_bytes());
+                            arena.set_array_value(script_element_id, 1, name_id);
+                        }
+                    } else {
+                        arena.set_array_bytes(script_element_id, 2, buf);
+                    }
                 }
             } else {
-                for extracted in extracted_strings.into_iter().filter(|s| !s.trim().is_empty()) {
-                    if string_is_only_symbols(&extracted)
-                        || extracted.contains("@window")
-                        || extracted.contains(r"\$game")
-                        || extracted.starts_with(r"\\e")
-                        || extracted.contains("ALPHAC")
-                        || extracted.contains('_')
-                        || SCRIPT_REGEXPS.iter().any(|re| re.is_match(&extracted))
-                    {
-                        continue;
-                    }
-
+                for extracted in extracted_strings {
                     self.insert_string(Cow::Owned(extracted));
                 }
 
@@ -214,17 +290,13 @@ impl Base {
     }
 
     pub(super) fn is_escaped(index: usize, string: &str) -> bool {
-        let mut escaped = false;
-
-        for char in string[..index].chars().rev() {
-            if char != '\\' {
-                break;
-            }
-
-            escaped = !escaped;
-        }
-
-        escaped
+        string.as_bytes()[..index]
+            .iter()
+            .rev()
+            .take_while(|&&byte| byte == b'\\')
+            .count()
+            % 2
+            == 1
     }
 
     /// Read: the distinct strings. Write: every occurrence with its range, so repeats get translated too.
@@ -243,16 +315,23 @@ impl Base {
         for line in ruby_code.split_inclusive('\n') {
             let trimmed = line.trim();
 
+            let is_doc_marker = |marker: &str| {
+                line.strip_prefix(marker)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+            };
+
             if !inside_string {
                 if trimmed.starts_with('#') {
                     global_index += line.len();
                     continue;
                 }
 
-                if trimmed.starts_with("=begin") {
+                if is_doc_marker("=begin") {
                     inside_multiline_comment = true;
-                } else if trimmed.starts_with("=end") {
+                } else if inside_multiline_comment && is_doc_marker("=end") {
                     inside_multiline_comment = false;
+                    global_index += line.len();
+                    continue;
                 }
             }
 
@@ -355,9 +434,10 @@ impl Base {
                 .as_bytes()
                 .ok_or(Error::InvalidScripts("an entry has no name"))?;
             let name_declared = marshal_declared_encoding(&script_name);
-            let script_data = script
-                .at(2)
-                .and_then(|data| data.as_bytes())
+            let script_body = script.at(2).ok_or(Error::InvalidScripts("an entry has no source"))?;
+            let body_declared = marshal_declared_encoding(&script_body);
+            let script_data = script_body
+                .as_bytes()
                 .ok_or(Error::InvalidScripts("an entry has no source"))?;
 
             // Capped: a few KiB of zlib can inflate to gigabytes. Real scripts stay far below this.
@@ -372,16 +452,21 @@ impl Base {
                 .ok_or(Error::InvalidScripts("the sources are larger than 256 MiB"))?;
 
             numbers.push(script_number);
+            let body_is_legacy = body_declared.is_some_and(|enc| enc != encoding_rs::UTF_8);
             contents.push(
                 // Taking a UTF-8 buffer as is skips copying the whole script; anything else fails the same way the
-                // decoder reports it.
-                if encoding.is_none_or(|enc| enc == encoding_rs::UTF_8) || name_declared == Some(encoding_rs::UTF_8) {
+                // decoder reports it. VX Ace zlib bodies are untagged ASCII-8BIT, so a UTF-8 name also marks Ruby 1.9.
+                if !body_is_legacy
+                    && (encoding.is_none_or(|enc| enc == encoding_rs::UTF_8)
+                        || body_declared == Some(encoding_rs::UTF_8)
+                        || name_declared == Some(encoding_rs::UTF_8))
+                {
                     match String::from_utf8(decoded_script) {
                         Ok(text) => text,
-                        Err(error) => Self::decode_bytes_with(error.as_bytes(), encoding)?,
+                        Err(error) => Self::decode_bytes_with(error.as_bytes(), body_declared.or(encoding))?,
                     }
                 } else {
-                    Self::decode_bytes_with(&decoded_script, encoding)?
+                    Self::decode_bytes_with(&decoded_script, body_declared.or(encoding))?
                 },
             );
             names.push(Self::decode_bytes_with(script_name_data, name_declared.or(encoding))?);
@@ -442,7 +527,11 @@ impl Base {
 
             let number_id = arena.push_fixnum(*number);
             let name_id = if engine_type.is_vx_ace() {
-                arena.push_string(name.clone())
+                match write_encoding.filter(|&enc| enc != encoding_rs::UTF_8) {
+                    Some(enc) => arena
+                        .push_str_with_encoding_name(Self::encode_bytes_with(name, Some(enc))?, enc.name().as_bytes()),
+                    None => arena.push_string(name.clone()),
+                }
             } else {
                 arena.push_bytes(Self::encode_bytes_with(name, write_encoding)?)
             };

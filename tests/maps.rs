@@ -1,10 +1,4 @@
-//! Map caching, display-name comments, map ordering, and skipped-map filtering.
-
 mod mapping {
-    //! Translations must land on the map, event or item they were read from, by id: never by position in the file, the
-    //! order of `MapInfos`, or the order sections were written in. These tests use gapped ids (1, 4, 7), so a positional
-    //! mapping would put the translations of 4 and 7 into the files of 1 and 2.
-
     use rvpacker_txt_rs_lib::{DuplicateMode, EngineType, Mode, core::Base};
     use serde_json::{Value as Json, from_slice};
 
@@ -420,8 +414,8 @@ mod mapping {
 }
 
 mod cache {
-    //! When a read leaves `maps.txt` alone, and when it must rebuild it: with duplicates removed the map set is one cache
-    //! unit, so removing or renaming a map re-reads every map.
+    // When a read leaves `maps.txt` alone, and when it must rebuild it: with duplicates removed the map set is one cache
+    // unit, so removing or renaming a map re-reads every map.
 
     use rvpacker_txt_rs_lib::{DuplicateMode, EngineType, FileFlags, Mode, Processor};
     use std::{
@@ -563,8 +557,8 @@ mod cache {
 }
 
 mod display_name {
-    //! A map's display name is written back only when it has a translation: translating a map's text must not blank the
-    //! name the player sees.
+    // A map's display name is written back only when it has a translation: translating a map's text must not blank the
+    // name the player sees.
 
     use rvpacker_txt_rs_lib::{EngineType, Error, Mode, core::Base};
     use serde_json::{Value as Json, from_slice};
@@ -626,10 +620,6 @@ mod display_name {
     }
 
     #[test]
-    #[allow(
-        clippy::assert_is_empty,
-        reason = "The assertion directly expresses the expected emptiness."
-    )]
     fn a_map_with_nothing_to_translate_is_neither_listed_nor_written() {
         let infos = br#"[null,{"id":1,"name":"Town","order":1}]"#;
         let game = br#"{"displayName":"","events":false}"#;
@@ -682,7 +672,7 @@ mod display_name {
 }
 
 mod display_name_encoding {
-    //! A map's display name is untagged text like any other, so it is read in the read encoding.
+    // A map's display name is untagged text like any other, so it is read in the read encoding.
 
     use marshal_rs::arena::Arena;
     use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
@@ -787,8 +777,8 @@ mod display_name_encoding {
 }
 
 mod skipped {
-    //! Maps listed in `skip_maps` or `skip_events` are carried over by purge and append: their sections stay as they are,
-    //! and with duplicates removed their lines are neither dropped nor repeated under another map.
+    // Maps listed in `skip_maps` or `skip_events` are carried over by purge and append: their sections stay as they are,
+    // and with duplicates removed their lines are neither dropped nor repeated under another map.
 
     use rvpacker_txt_rs_lib::{DuplicateMode, EngineType, FileFlags, Mode, Processor, RPGMFileType};
     use std::{
@@ -1001,10 +991,7 @@ mod skipped {
     }
 
     #[test]
-    #[allow(
-        clippy::case_sensitive_file_extension_comparisons,
-        reason = "These names use the canonical case-sensitive format extensions."
-    )]
+    #[allow(clippy::case_sensitive_file_extension_comparisons)]
     fn rm2k_maps_skipped_through_skip_events_behave_like_skip_maps() {
         let (maps, written) = rm2k_lifecycle(false);
         let (events, written_through_events) = rm2k_lifecycle(true);
@@ -1102,4 +1089,96 @@ mod skipped {
 
         assert_eq!(read_to_string(&maps_txt_path).unwrap(), untouched);
     }
+
+    #[test]
+    fn dedup_append_without_map_events_preserves_event_headers() {
+        let map_infos = br#"[null, {"id": 1, "name": "Town"}]"#;
+        let map_json = br#"{
+            "displayName": "",
+            "events": [null, {
+                "id": 1, "name": "Guard", "x": 2, "y": 3,
+                "pages": [{"list": [{"code": 401, "indent": 0, "parameters": ["Hello!"]}]}]
+            }]
+        }"#;
+
+        let mut b1 = rvpacker_txt_rs_lib::core::Base::new(Mode::read(), EngineType::MVMZ);
+        b1.map_events = true;
+        b1.begin_maps(map_infos, None).unwrap();
+        b1.process_map("Map001.json", map_json).unwrap();
+        let initial = String::from_utf8(b1.finish_maps().as_ref().to_vec()).unwrap();
+        assert!(initial.contains("<!>EVENT ID<#>1"), "{initial}");
+
+        let mut b2 = rvpacker_txt_rs_lib::core::Base::new(
+            Mode::Read {
+                append: true,
+                force: true,
+            },
+            EngineType::MVMZ,
+        );
+        b2.duplicate_mode = DuplicateMode::Remove;
+        b2.map_events = false;
+        b2.begin_maps(map_infos, Some(&initial)).unwrap();
+        b2.process_map("Map001.json", map_json).unwrap();
+        let after = String::from_utf8(b2.finish_maps().as_ref().to_vec()).unwrap();
+        assert!(after.contains("<!>EVENT ID<#>1"), "{after}");
+        assert!(after.contains("<!>EVENT NAME<#>Guard"), "{after}");
+        assert!(after.contains("<!>EVENT POS<#>2,3"), "{after}");
+    }
+
+    #[test]
+    fn begin_maps_does_not_permanently_mutate_map_events() {
+        let map_infos = br#"[null, {"id": 1, "name": "Town"}]"#;
+        let map_json = br#"{
+            "displayName": "",
+            "events": [null, {
+                "id": 1, "name": "Guard", "x": 2, "y": 3,
+                "pages": [{"list": [{"code": 401, "indent": 0, "parameters": ["Hello"]}]}]
+            }]
+        }"#;
+        let existing = "<!>ID<#>1\n<!>EVENT ID<#>1\n<!>EVENT NAME<#>Guard\n<!>EVENT POS<#>2,3\nHello<#>\n";
+
+        let mut base = rvpacker_txt_rs_lib::core::Base::new(
+            Mode::Read {
+                append: true,
+                force: true,
+            },
+            EngineType::MVMZ,
+        );
+        base.map_events = false;
+        base.begin_maps(map_infos, Some(existing)).unwrap();
+        assert!(!base.map_events);
+
+        base.mode = Mode::read();
+        base.begin_maps(map_infos, None).unwrap();
+        base.process_map("Map001.json", map_json).unwrap();
+        let out = String::from_utf8(base.finish_maps().as_ref().to_vec()).unwrap();
+        assert!(!out.contains("<!>EVENT ID"), "{out}");
+    }
+}
+
+#[test]
+fn marshal_mapinfos_nil_entry_is_skipped_as_unused() {
+    use marshal_rs::Arena;
+    use rvpacker_txt_rs_lib::{EngineType, Mode};
+
+    let mut mi = Arena::builder();
+    let k1 = mi.push_fixnum(1);
+    let nil = mi.push_nil();
+    let hash = mi.push_hash(&[(k1, nil)], None).unwrap();
+    mi.set_root(hash);
+    let mi_bytes = marshal_rs::dump(&mi);
+
+    let mut map = Arena::builder();
+    let name = map.push_string("Hidden".to_owned());
+    let root = map
+        .push_object(b"RPG::Map".to_vec(), &[(b"@display_name".to_vec(), name)])
+        .unwrap();
+    map.set_root(root);
+    let map_bytes = marshal_rs::dump(&map);
+
+    let mut base = rvpacker_txt_rs_lib::core::Base::new(Mode::read(), EngineType::VXAce);
+    base.begin_maps(&mi_bytes, None).unwrap();
+    base.process_map("Map001.rvdata2", &map_bytes).unwrap();
+    let out = String::from_utf8(base.finish_maps().as_ref().to_vec()).unwrap();
+    assert!(!out.contains("Hidden"), "{out}");
 }

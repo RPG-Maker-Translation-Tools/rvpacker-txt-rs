@@ -1,3 +1,14 @@
+//! Find and filter game files, and read titles and ignore files.
+//!
+//! [`get_ini_title`] returns the raw title bytes of `Game.ini`, [`parse_ignore`] reads `.rvpacker-ignore`.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::core::get_ini_title;
+//!
+//! assert_eq!(get_ini_title(b"[Game]\nTitle=Quest\n")?, b"Quest");
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::Base;
 use crate::{
     get_ignore_entry_comment, get_line_separator,
@@ -29,32 +40,41 @@ pub fn is_file(entry: &DirEntry) -> bool {
 ///
 /// Filtered iterator containing only `Map` entries.
 ///
+fn match_map_id(filename: &str, expected_ext: &str, exact_digits: Option<usize>) -> Option<u32> {
+    let (stem, extension) = filename.rsplit_once('.')?;
+    let (prefix, digits) = stem.split_at_checked(3)?;
+    (prefix.eq_ignore_ascii_case("Map")
+        && extension.eq_ignore_ascii_case(expected_ext)
+        && exact_digits.is_none_or(|len| digits.len() == len)
+        && digits.bytes().all(|b| b.is_ascii_digit()))
+    .then(|| digits.parse::<u32>().ok())?
+}
+
 pub fn filter_maps<'a>(
     entries: impl Iterator<Item = &'a DirEntry>,
     engine_extension: &'a str,
 ) -> impl Iterator<Item = &'a DirEntry> {
+    filter_map_entries(entries, |filename| {
+        match_map_id(filename, engine_extension, None).map(|_| ())
+    })
+}
+
+fn filter_map_entries<'a>(
+    entries: impl Iterator<Item = &'a DirEntry>,
+    matches: impl Fn(&str) -> Option<()>,
+) -> impl Iterator<Item = &'a DirEntry> {
     let mut result: Vec<&'a DirEntry> = entries
-        .filter_map(move |entry| {
+        .filter_map(|entry| {
             if !is_file(entry) {
                 return None;
             }
 
             let filename = entry.file_name();
-            let path = Path::new(&filename);
-            let stem = path.file_stem()?.to_str()?;
-            let (prefix, digits) = stem.split_at_checked(3)?;
-            (prefix.eq_ignore_ascii_case("Map")
-                && path
-                    .extension()?
-                    .to_str()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case(engine_extension))
-                && digits.bytes().all(|b| b.is_ascii_digit())
-                && digits.parse::<u32>().is_ok())
-            .then_some(entry)
+            matches(filename.to_str()?).map(|()| entry)
         })
         .collect();
 
-    // The filter above guarantees a UTF-8 name.
+    // Cached: `file_name()` allocates, and a comparator would call it twice per comparison.
     result.sort_by_cached_key(|entry| entry.file_name().to_str().map_or(0, Base::parse_map_id));
 
     result.into_iter()
@@ -133,31 +153,11 @@ fn is_other_stem(stem: &str) -> bool {
 ///
 /// Filtered iterator containing only `MapNNNN.lmu` entries, matched case-insensitively.
 pub fn filter_rm2k_maps<'a>(entries: impl Iterator<Item = &'a DirEntry>) -> impl Iterator<Item = &'a DirEntry> {
-    let mut result: Vec<&'a DirEntry> = entries
-        .filter_map(move |entry| {
-            if !is_file(entry) {
-                return None;
-            }
-
-            let filename = entry.file_name();
-            rm2k_map_id(filename.to_str()?).map(|_| entry)
-        })
-        .collect();
-
-    // Cached: `file_name()` allocates, and a comparator would call it twice per comparison.
-    result.sort_by_cached_key(|entry| entry.file_name().to_str().map_or(0, Base::parse_map_id));
-
-    result.into_iter()
+    filter_map_entries(entries, |filename| rm2k_map_id(filename).map(|_| ()))
 }
 
 pub fn rm2k_map_id(filename: &str) -> Option<u32> {
-    let (stem, extension) = filename.rsplit_once('.')?;
-    let (prefix, digits) = stem.split_at_checked(3)?;
-    (prefix.eq_ignore_ascii_case("Map")
-        && extension.eq_ignore_ascii_case("lmu")
-        && digits.len() == 4
-        && digits.bytes().all(|b| b.is_ascii_digit()))
-    .then(|| Base::parse_map_id(filename))
+    match_map_id(filename, "lmu", Some(4))
 }
 
 /// `directory/name`, or the file there whose name differs only in case: these games come from Windows, which doesn't
@@ -209,7 +209,7 @@ pub fn parse_ignore(ignore_file_content: &str, duplicate_mode: DuplicateMode, re
         };
 
         // Single-section kinds (`is_misc`) have nothing to collapse. Their names are the header's text, so
-        // this is the same test `Base::key` makes.
+        // this is the same test `Ignore::key` makes.
         let collapse = read
             && duplicate_mode.is_remove()
             && !RPGMFileType::iter()
@@ -230,14 +230,11 @@ pub fn parse_ignore(ignore_file_content: &str, duplicate_mode: DuplicateMode, re
     }
 
     let mut ignore_map = IgnoreMap::default();
-    ignore_map.reserve_exact(256);
 
     let mut current: Option<usize> = None;
 
     // Left in, a byte order mark hides the first header, and a purge would rewrite the file without its section.
-    let content = ignore_file_content
-        .strip_prefix('\u{feff}')
-        .unwrap_or(ignore_file_content);
+    let content = crate::strip_bom(ignore_file_content);
 
     for line in content.lines().filter(|line| !line.is_empty()) {
         if is_marker_line(line, get_ignore_entry_comment()) {
@@ -339,8 +336,11 @@ pub fn get_ini_title_rm2k(ini_file_content: &[u8]) -> Result<Vec<u8>, Error> {
 /// Finds `key`'s value in an INI file's content. The whole key must match, ignoring case and the spaces around it,
 /// so `Title` doesn't pick up a `TitleFont=` line.
 fn find_ini_value(ini_file_content: &[u8], key: &[u8]) -> Option<Vec<u8>> {
+    let content = ini_file_content
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(ini_file_content);
     // Empty pieces from a `\r\n` have no `=`, so they never match.
-    ini_file_content.split(|&b| b == b'\n' || b == b'\r').find_map(|line| {
+    content.split(|&b| b == b'\n' || b == b'\r').find_map(|line| {
         let separator = line.iter().position(|&b| b == b'=')?;
 
         line[..separator]
@@ -380,9 +380,7 @@ fn find_ini_value(ini_file_content: &[u8], key: &[u8]) -> Option<Vec<u8>> {
 /// ```
 pub fn get_system_title(system_file_content: &str) -> Result<String, Error> {
     // MZ includes Byte Order Mark in files.
-    let system_file_content = system_file_content
-        .strip_prefix('\u{feff}')
-        .unwrap_or(system_file_content);
+    let system_file_content = crate::strip_bom(system_file_content);
 
     let system_file_value: SerdeValue = from_str(system_file_content)?;
 

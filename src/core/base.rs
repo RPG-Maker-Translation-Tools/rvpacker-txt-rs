@@ -1,13 +1,25 @@
-use super::{CustomReplace, FlushedLines, IgnoreEntry, LineSplitter, Rm2kTreeIndex, text::canonical_newlines};
+//! [`Base`] holds the state of one run: mode, engine, encodings and translation bookkeeping.
+//!
+//! Set it up once, then feed it files with its `process_*` methods.
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let mut base = Base::new(Mode::read(), EngineType::VXAce);
+//! base.set_write_encoding(None)?; // UTF-8
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
+use super::{CustomReplace, FlushedLines, IgnoreEntry, LineSplitter, text::canonical_newlines};
 use crate::{
-    BaseFlags, Comments, IndexSetExt, ProcessedData, get_ignore_entry_comment, get_line_separator,
+    BaseFlags, Comments, ProcessedData, get_ignore_entry_comment, get_line_separator,
     marshal_compat::{RpgmData, Value},
     types::{
-        DuplicateMode, EngineType, Error, HashMap, HashMapExt, HashSet, IgnoreMap, IndexMapExt, IndexMapGx, Labels,
+        DuplicateMode, EngineType, Error, FastBuildHasher, HashMap, HashMapExt, HashSet, IgnoreMap, IndexMapGx, Labels,
         Lines, Mode, RPGMFileType, TranslationEntry, TranslationMap,
     },
 };
-use std::{borrow::Cow, fmt::Write as FmtWrite};
+use std::{borrow::Cow, fmt::Write as FmtWrite, sync::Arc};
 
 thread_local! {
     /// The first text that didn't decode since the last take, per thread. See [`Base::decode_text`].
@@ -77,11 +89,12 @@ pub(super) struct Translation {
     ///
     /// SAFETY invariant this crate must uphold: every `Cow::Borrowed` reachable from
     /// `maps`/`write_lookup` (and from [`Output::accumulated`]) is a slice of
-    /// *this* `Box<str>` - a stable heap allocation that doesn't move when replaced -
-    /// and every one of those borrowers is cleared by [`Translation::reset`] in the
-    /// same call that replaces this field (see [`Base::initialize_translation`]),
-    /// so a `'static`-transmuted borrow is never observed after its buffer is gone.
-    pub(super) buffer: Option<Box<str>>,
+    /// *this* `Arc<str>` - a stable heap allocation that does not move and has no
+    /// `Unique` retag when `Base` or `Translation` is moved - and every one of those
+    /// borrowers is cleared by [`Translation::reset`] in the same call that replaces
+    /// this field (see [`Base::initialize_translation`]), so a `'static`-transmuted
+    /// borrow is never observed after its buffer is gone.
+    pub(super) buffer: Option<Arc<str>>,
 }
 
 impl Default for Translation {
@@ -219,6 +232,9 @@ pub struct Base {
     pub skip_events: HashMap<RPGMFileType, HashSet<u32>>,
     /// Whether to record each event's id, name and coordinates ahead of its text.
     pub map_events: bool,
+    /// Automatically enabled for a single append pass when existing `maps.txt` has event headers, without mutating
+    /// the caller's `map_events` configuration.
+    pub(super) auto_map_events: bool,
 
     /// Entries read from a `.rvpacker-ignore` file, or collected on purge.
     pub ignore: Ignore,
@@ -232,9 +248,6 @@ pub struct Base {
 
     /// `MapInfos` entries by map id, built by [`Base::begin_maps`] so lookups don't scan linearly.
     pub(super) mapinfo_ids: HashMap<u32, marshal_rs::arena::ValueId>,
-
-    /// `RPG_RT.lmt` map-id and tree-order index, built once per RM2K map run.
-    pub(super) rm2k_tree: Option<Rm2kTreeIndex>,
 
     /// Title override set through [`Base::set_game_title`], for engines that keep
     /// it in `Game.ini` rather than the system file.
@@ -271,9 +284,9 @@ impl Default for Base {
             translation: Translation::default(),
 
             map_events: false,
+            auto_map_events: false,
             mapinfos: None,
             mapinfo_ids: HashMap::default(),
-            rm2k_tree: None,
             game_title: String::new(),
             file_type: RPGMFileType::Invalid,
             labels: Labels::default(),
@@ -305,12 +318,12 @@ impl Base {
             labels: Labels::new(engine_type),
 
             output: Output {
-                lines: Lines::with_capacity(512),
+                lines: Lines::with_capacity_and_hasher(512, FastBuildHasher::default()),
                 ..Default::default()
             },
 
             translation: Translation {
-                maps: IndexMapGx::with_capacity(1024),
+                maps: IndexMapGx::with_capacity_and_hasher(1024, FastBuildHasher::default()),
                 metadata: HashMap::with_capacity(1024),
                 ..Default::default()
             },
@@ -417,11 +430,7 @@ impl Base {
             DECODE_ERROR.with_borrow_mut(|slot| {
                 slot.get_or_insert(error);
             });
-            encoding
-                .unwrap_or(encoding_rs::UTF_8)
-                .decode_without_bom_handling(bytes)
-                .0
-                .into_owned()
+            String::new()
         })
     }
 
@@ -461,26 +470,21 @@ impl Base {
     /// Encodes `text` back into bytes using the codepage set through
     /// [`Base::set_write_encoding`], or plain UTF-8 if none was set.
     pub(super) fn encode_text(&self, text: &str) -> Vec<u8> {
-        match self.write_encoding {
-            Some(encoding) => {
-                let (bytes, _, unmappable) = encoding.encode(text);
+        Self::encode_bytes_with(text, self.write_encoding).unwrap_or_else(|error| {
+            // Recorded like a decode error: this is called where an error can't be returned, and the file
+            // fails once it is done, before anything of it is written. The setter rejects encodings that can't
+            // be written, so `error` is `UnmappableText` and the empty bytes below are never written.
+            DECODE_ERROR.with_borrow_mut(|slot| {
+                slot.get_or_insert(error);
+            });
+            Vec::new()
+        })
+    }
 
-                // Recorded like a decode error: this is called where an error can't be returned, and the file
-                // fails once it is done, before anything of it is written.
-                if unmappable {
-                    DECODE_ERROR.with_borrow_mut(|slot| {
-                        slot.get_or_insert_with(|| Error::UnmappableText {
-                            encoding: encoding.name(),
-                            text: text.chars().take(64).collect(),
-                            file: String::new(),
-                        });
-                    });
-                }
-
-                bytes.into_owned()
-            }
-            None => text.as_bytes().to_vec(),
-        }
+    /// Whether writing `translation` over `source` changes either the text or its on-disk encoding.
+    pub(super) fn should_write_translation(&self, source: &str, translation: &str) -> bool {
+        self.read_encoding != self.write_encoding
+            || super::text::canonical_newlines(translation) != super::text::canonical_newlines(source)
     }
 
     /// Clears all the underlying collections, and makes this base ready to be used in the next base.
@@ -496,8 +500,12 @@ impl Base {
         self.translation.reset();
         self.mapinfos = None;
         self.mapinfo_ids.clear();
-        self.rm2k_tree = None;
         self.write_hits = 0;
+        self.auto_map_events = false;
+    }
+
+    pub(super) const fn effective_map_events(&self) -> bool {
+        self.map_events || self.auto_map_events
     }
 
     /// Inserts `string` to `self.output.lines` if `self.mode`.
@@ -661,7 +669,7 @@ impl Base {
     pub(super) fn lookup<'a>(&'a self, map: Option<&'a TranslationMap>, key: &str) -> Option<&'a TranslationEntry> {
         let key = canonical_newlines(key);
         if self.duplicate_mode.is_allow() || self.file_type.is_misc() {
-            let key = if self.file_type.is_any_map() {
+            let key = if self.file_type.is_rpgm_map() {
                 super::translation::map_source_key(key)
             } else {
                 key

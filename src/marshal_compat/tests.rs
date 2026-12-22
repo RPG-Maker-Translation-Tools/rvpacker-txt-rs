@@ -23,3 +23,17 @@ fn set_string_replaces_marshal_object_member() {
         Some("New")
     );
 }
+
+#[test]
+fn utf8_str_rejects_ascii_byte_utf16_strings() {
+    for (bytes, enc_name) in [(b"A\x00".as_slice(), b"UTF-16LE".as_slice()), (b"\x00A", b"UTF-16BE")] {
+        let mut arena = Arena::builder();
+        let val = arena.push_str_with_encoding_name(bytes.to_vec(), enc_name);
+        arena.set_root(val);
+        let dumped = marshal_rs::dump(&arena);
+
+        let mut data = RpgmData::from_marshal(&dumped, EngineType::VXAce).unwrap();
+        let root = data.root();
+        assert_eq!(root.utf8_str(), None);
+    }
+}

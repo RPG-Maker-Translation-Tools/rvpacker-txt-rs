@@ -1,25 +1,12 @@
-//! Script decoding/filtering, plugin parameters, and system title handling.
-
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
-)]
-#![allow(
-    clippy::cast_possible_wrap,
-    reason = "Fixture values are bounded, or intentionally reduced to wire-format bytes."
-)]
-#![allow(
-    clippy::needless_pass_by_value,
-    reason = "Ownership keeps the call site simple and does not require an extra copy."
-)]
 mod plugins {
-    //! `js/plugins.js` processing: which strings are extracted, which are skipped,
-    //! what a malformed file is rejected for, and that a translation is written back.
+    // `js/plugins.js` processing: which strings are extracted, which are skipped,
+    // what a malformed file is rejected for, and that a translation is written back.
 
     use rvpacker_txt_rs_lib::{EngineType, Error, Mode, ProcessedData, core::Base};
     use serde_json::{Value, json};
 
     /// A `plugins.js` whose one plugin has the given parameters.
+    #[allow(clippy::needless_pass_by_value)]
     fn plugin(parameters: Value) -> String {
         format!("plugins = [{}]", json!({"name": "Demo", "parameters": parameters}))
     }
@@ -241,7 +228,7 @@ mod plugins {
 }
 
 mod scripts_decode {
-    //! Malformed `Scripts` files are reported, not unwrapped, and text a write codepage cannot hold fails the file.
+    // Malformed `Scripts` files are reported, not unwrapped, and text a write codepage cannot hold fails the file.
 
     use rvpacker_txt_rs_lib::{EngineType, Error, FileFlags, Mode, Processor, core::Base};
     use std::{
@@ -323,11 +310,45 @@ mod scripts_decode {
         assert_eq!(decoded.names, ["▼ Main"]);
         assert_eq!(decoded.contents, ["# ▼ メニュー\nputs 'こんにちは'"]);
     }
+
+    #[test]
+    fn vx_ace_legacy_tagged_script_body_honors_declared_encoding() {
+        let scripts_bytes = std::fs::read("tests/RMVXACE/Data/Scripts.rvdata2").unwrap();
+        let mut reader = Base::new(Mode::read(), EngineType::VXAce);
+        let read_data = reader.process_scripts(&scripts_bytes, None).unwrap().unwrap();
+        let read_text = std::str::from_utf8(read_data.as_ref()).unwrap();
+
+        let mut modified = String::new();
+        let mut replaced = false;
+        for line in read_text.lines() {
+            if !replaced && let Some(src) = line.strip_suffix("<#>") {
+                modified.push_str(src);
+                modified.push_str("<#>Привет\n");
+                replaced = true;
+            } else {
+                modified.push_str(line);
+                modified.push('\n');
+            }
+        }
+        assert!(replaced);
+
+        let mut writer = Base::new(Mode::Write, EngineType::VXAce);
+        writer.set_write_encoding(Some(encoding_rs::WINDOWS_1251)).unwrap();
+        let written = writer
+            .process_scripts(&scripts_bytes, Some(&modified))
+            .unwrap()
+            .unwrap();
+
+        let mut decoded_reader = Base::new(Mode::read(), EngineType::VXAce);
+        let decoded = decoded_reader.process_scripts(written.as_ref(), None).unwrap().unwrap();
+        let decoded_text = std::str::from_utf8(decoded.as_ref()).unwrap();
+        assert!(decoded_text.contains("Привет"), "{decoded_text}");
+    }
 }
 
 mod scripts_plugins_system {
-    //! Scripts and plugins have no ids of their own, so their translations follow their names. A translated string goes back
-    //! into Ruby code as a valid literal, and a plugin file keeps its layout. The game title is translated like any line.
+    // Scripts and plugins have no ids of their own, so their translations follow their names. A translated string goes back
+    // into Ruby code as a valid literal, and a plugin file keeps its layout. The game title is translated like any line.
 
     use marshal_rs::dump;
     use rvpacker_txt_rs_lib::{EngineType, Mode, ProcessedData, core::Base, types::Scripts};
@@ -713,4 +734,266 @@ fn bom_right_before_plugins_declaration_still_processes() {
     let written = String::from_utf8(written.as_ref().to_vec()).unwrap();
     assert!(written.starts_with('\u{feff}'), "{written}");
     assert!(written.contains("\"Intro\":\"Salut\""), "{written}");
+}
+
+#[test]
+fn plugins_declaration_after_string_containing_comment_tokens_parses() {
+    use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+
+    for js in [
+        r#"var note="https://example.com";var $plugins=[{"name":"A","status":true,"description":"","parameters":{"Intro":"Hello"}}];"#,
+        "var note=\"/*\";\nvar $plugins=[{\"name\":\"A\",\"status\":true,\"description\":\"\",\"parameters\":{\"Intro\":\"Hello\"}}];",
+    ] {
+        let read = Base::new(Mode::read(), EngineType::MVMZ)
+            .process_plugins(js.as_bytes(), None)
+            .unwrap()
+            .unwrap();
+        let text = String::from_utf8(read.as_ref().to_vec()).unwrap();
+        assert!(text.contains("Hello<#>"), "{js} -> {text}");
+    }
+}
+
+#[test]
+fn ruby_doc_comments_require_column_zero_and_boundary() {
+    use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base, types::Scripts};
+
+    let code = "=begin\n  =end\n=endfoo\nputs \"still inside comment\"\n=end\n  =begin\nputs \"real code\"\n";
+    let scripts = Scripts::new(vec![1], vec![code.to_owned()], vec!["Main".to_owned()]);
+    let bytes = marshal_rs::dump(&Base::encode_scripts(&scripts));
+    let out = Base::new(Mode::read(), EngineType::VXAce)
+        .process_scripts(&bytes, None)
+        .unwrap()
+        .unwrap();
+    let text = String::from_utf8(out.as_ref().to_vec()).unwrap();
+    assert!(!text.contains("still inside comment"), "{text}");
+    assert!(text.contains("real code<#>"), "{text}");
+}
+
+#[test]
+fn decode_scripts_enforces_256_mib_decompression_cap() {
+    use rvpacker_txt_rs_lib::{EngineType, Error, Mode, core::Base};
+    use std::io::Write;
+
+    // 8 entries * 32 MiB + 1 byte = 256 MiB + 1 byte.
+    // All-zero chunks compress down to ~32 KiB each and run quickly even in debug.
+    let mut enc32 = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    let zeros = vec![0u8; 32 * 1024 * 1024];
+    enc32.write_all(&zeros).unwrap();
+    let chunk32 = enc32.finish().unwrap();
+
+    let mut enc1 = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    enc1.write_all(b"x").unwrap();
+    let chunk1 = enc1.finish().unwrap();
+
+    let write_len = |out: &mut Vec<u8>, n: usize| {
+        if n == 0 {
+            out.push(0);
+        } else if n < 123 {
+            out.push((n + 5) as u8);
+        } else if n < 256 {
+            out.push(1);
+            out.push(n as u8);
+        } else if n < 65536 {
+            out.push(2);
+            out.extend_from_slice(&(n as u16).to_le_bytes());
+        } else {
+            out.push(3);
+            let b = (n as u32).to_le_bytes();
+            out.extend_from_slice(&b[..3]);
+        }
+    };
+
+    let mut raw = vec![0x04, 0x08, b'['];
+    write_len(&mut raw, 9);
+    for idx in 0..9_u8 {
+        raw.extend_from_slice(&[b'[', 8, b'i', idx + 5, b'"', 6, b'a', b'"']);
+        let body = if idx < 8 { &chunk32 } else { &chunk1 };
+        write_len(&mut raw, body.len());
+        raw.extend_from_slice(body);
+    }
+
+    let Err(err) = Base::new(Mode::read(), EngineType::VXAce).process_scripts(&raw, None) else {
+        panic!("expected zlib bomb cap to trigger");
+    };
+    assert!(
+        matches!(err, Error::InvalidScripts("the sources are larger than 256 MiB")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn vx_ace_scripts_keep_legacy_encoding_for_valid_utf8_bytes() {
+    use rvpacker_txt_rs_lib::{EngineType, Mode, Scripts, core::Base};
+
+    let content = marshal_rs::dump(&Base::encode_scripts(&Scripts::new(
+        vec![1],
+        vec!["msg = \"Hello world\"\n".to_owned()],
+        vec!["Main".to_owned()],
+    )));
+    let mut reader = Base::new(Mode::read(), EngineType::VXAce);
+    let read = String::from_utf8(
+        reader
+            .process_scripts(&content, None)
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .to_vec(),
+    )
+    .unwrap();
+    // "Рђ" in Windows-1251 is `0xD0 0x90`, which happens to be valid UTF-8 for "А".
+    let translation = read.replace("Hello world<#>", "Hello world<#>Рђ");
+
+    let mut writer = Base::new(Mode::Write, EngineType::VXAce);
+    writer.set_write_encoding(Some(encoding_rs::WINDOWS_1251)).unwrap();
+    let written = writer.process_scripts(&content, Some(&translation)).unwrap().unwrap();
+    let arena = marshal_rs::load(written.as_ref()).unwrap().into_owned();
+    let decoded = Base::decode_scripts(&arena, arena.root(), Some(encoding_rs::WINDOWS_1251)).unwrap();
+    assert_eq!(decoded.contents[0], "msg = \"Рђ\"\n");
+}
+
+#[test]
+fn plugins_skips_comments_containing_equals_and_closing_bracket() {
+    use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+
+    let with_eq = br#"var $plugins /* a = b */ = [{"name":"Demo","status":true,"parameters":{"Text":"Hi"}}];"#;
+    let with_bracket = br#"var $plugins = /* ] */ [{"name":"Demo","status":true,"parameters":{"Text":"Hi"}}];"#;
+
+    for source in [with_eq.as_slice(), with_bracket.as_slice()] {
+        let mut reader = Base::new(Mode::read(), EngineType::MVMZ);
+        let read = String::from_utf8(reader.process_plugins(source, None).unwrap().unwrap().as_ref().to_vec()).unwrap();
+        assert!(read.contains("Hi<#>"), "{read}");
+
+        let tr = read.replace("Hi<#>", "Hi<#>Hola");
+        let mut writer = Base::new(Mode::Write, EngineType::MVMZ);
+        let written = String::from_utf8(
+            writer
+                .process_plugins(source, Some(&tr))
+                .unwrap()
+                .unwrap()
+                .as_ref()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(written.contains("Hola"), "{written}");
+        assert!(
+            written.contains("/* a = b */") || written.contains("/* ] */"),
+            "comment was lost: {written}"
+        );
+    }
+}
+
+#[test]
+fn vx_ace_unicode_script_name_round_trips_with_legacy_write_encoding() {
+    use rvpacker_txt_rs_lib::{EngineType, Mode, Scripts, core::Base};
+
+    let content = marshal_rs::dump(&Base::encode_scripts(&Scripts::new(
+        vec![1],
+        vec!["msg = \"Hello world\"\n".to_owned()],
+        vec!["▼ Main".to_owned()],
+    )));
+    let mut reader = Base::new(Mode::read(), EngineType::VXAce);
+    let read = String::from_utf8(
+        reader
+            .process_scripts(&content, None)
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .to_vec(),
+    )
+    .unwrap();
+    let translation = read.replace("Hello world<#>", "Hello world<#>Рђ");
+
+    let mut writer = Base::new(Mode::Write, EngineType::VXAce);
+    writer.set_write_encoding(Some(encoding_rs::WINDOWS_1251)).unwrap();
+    let written = writer.process_scripts(&content, Some(&translation)).unwrap().unwrap();
+    let arena = marshal_rs::load(written.as_ref()).unwrap().into_owned();
+    let decoded = Base::decode_scripts(&arena, arena.root(), Some(encoding_rs::WINDOWS_1251)).unwrap();
+    assert_eq!(decoded.names[0], "▼ Main");
+    assert_eq!(decoded.contents[0], "msg = \"Рђ\"\n");
+}
+
+#[test]
+fn plugins_invalid_utf8_reports_utf8_error() {
+    use rvpacker_txt_rs_lib::{EngineType, Error, Mode, core::Base};
+
+    let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+    let Err(err) = base.process_plugins(b"\xff\xfe", None) else {
+        panic!("expected InvalidPlugins error");
+    };
+    assert!(
+        matches!(err, Error::InvalidPlugins("file is not valid UTF-8")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn plugins_handles_brackets_in_strings_and_trailing_comment() {
+    use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+
+    let source = br#"var $plugins = [{"name":"Demo","status":true,"parameters":{"Text":"a]b}c"}}]; // [trailing]"#;
+    let mut reader = Base::new(Mode::read(), EngineType::MVMZ);
+    let read = String::from_utf8(reader.process_plugins(source, None).unwrap().unwrap().as_ref().to_vec()).unwrap();
+    assert!(read.contains("a]b}c<#>"), "{read}");
+
+    let tr = read.replace("a]b}c<#>", "a]b}c<#>x]y}z");
+    let mut writer = Base::new(Mode::Write, EngineType::MVMZ);
+    let written = String::from_utf8(
+        writer
+            .process_plugins(source, Some(&tr))
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(written.contains("x]y}z"), "{written}");
+    assert!(written.ends_with("; // [trailing]"), "{written}");
+}
+
+#[test]
+fn empty_script_does_not_steal_same_named_script_section() {
+    use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base, types::Scripts};
+
+    let scripts = Scripts::new(
+        vec![1, 2],
+        vec!["# comment only\n".to_owned(), "msg = \"Hello world\"\n".to_owned()],
+        vec!["Main".to_owned(), "Main".to_owned()],
+    );
+    let content = marshal_rs::dump(&Base::encode_scripts(&scripts));
+
+    let mut reader = Base::new(Mode::read(), EngineType::VXAce);
+    let initial = String::from_utf8(
+        reader
+            .process_scripts(&content, None)
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .to_vec(),
+    )
+    .unwrap();
+    let translated = initial.replace("Hello world<#>", "Hello world<#>Bonjour<#>Hola");
+
+    let mut appender = Base::new(
+        Mode::Read {
+            append: true,
+            force: true,
+        },
+        EngineType::VXAce,
+    );
+    let after_append = String::from_utf8(
+        appender
+            .process_scripts(&content, Some(&translated))
+            .unwrap()
+            .unwrap()
+            .as_ref()
+            .to_vec(),
+    )
+    .unwrap();
+    assert_eq!(after_append, translated);
+
+    let mut writer = Base::new(Mode::Write, EngineType::VXAce);
+    let written = writer.process_scripts(&content, Some(&translated)).unwrap().unwrap();
+    let arena = marshal_rs::load(written.as_ref()).unwrap().into_owned();
+    let decoded = Base::decode_scripts(&arena, arena.root(), None).unwrap();
+    assert_eq!(decoded.contents[1], "msg = \"Hola\"\n");
 }

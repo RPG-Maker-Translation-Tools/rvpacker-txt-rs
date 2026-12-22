@@ -1,11 +1,3 @@
-//! Driving `core::Base` directly for RPG Maker 2000/2003, instead of through
-//! `Processor` (see `examples/read.rs`/`write.rs`/`purge.rs`).
-//!
-//! RM2K doesn't go through the JSON/Marshal `Value` cursor `examples/core.rs`
-//! uses - it's parsed via `rm2k-lib`'s typed structs (`Database`, `Map`,
-//! `TreeMap`) instead, so `Base` gets its own `process_rm2k_*` methods that
-//! take those structs directly.
-
 use encoding_rs::Encoding;
 use rm2k::{
     engine::{Engine, SaveOpt},
@@ -19,7 +11,10 @@ use std::{
 
 fn main() -> Result<(), Error> {
     let mut args = std::env::args_os().skip(1);
-    let game_dir = args.next().map_or_else(|| PathBuf::from("C:/Game2000"), PathBuf::from);
+    let Some(game_dir) = args.next().map(PathBuf::from) else {
+        eprintln!("usage: core_rm2k <project> [encoding]");
+        std::process::exit(2);
+    };
     let encoding = args
         .next()
         .map(|label| Encoding::for_label(label.as_encoded_bytes()).expect("unknown game text encoding"));

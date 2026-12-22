@@ -1,6 +1,3 @@
-#![allow(clippy::cast_possible_truncation)]
-#![allow(clippy::cast_sign_loss)]
-#![allow(clippy::option_if_let_else)]
 #![doc = include_str!("../README.md")]
 
 use std::{
@@ -69,21 +66,37 @@ fn config() -> &'static Config {
         &DEFAULT_CONFIG
     } else {
         // SAFETY: the only non-null value ever stored in `CONFIG` is a `Box::leak`ed `Config` from
-        // `update_config`, which is never freed or mutated afterwards.
+        // `try_update_markers`, which is never freed or mutated afterwards.
         unsafe { &*current }
     }
 }
 
-/// Publishes a changed copy of the current config. Each call leaks one small `Config`: setters are
-/// meant to run at startup, and leaking is what keeps `&'static str` results of earlier getter calls
-/// valid.
-fn update_config(change: impl FnOnce(&mut Config)) {
+/// Validates and publishes a new marker config while holding `CONFIG_WRITE`, so concurrent single-marker setters
+/// cannot read a stale sibling marker and lose an update.
+#[inline(never)]
+fn try_update_markers(build: impl FnOnce(&Config) -> (&'static str, &'static str, &'static str)) -> Result<(), Error> {
     let _guard = CONFIG_WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+    let (line_separator, line_break, comment_prefix) = build(config());
 
-    let mut next = config().clone();
-    change(&mut next);
+    for (marker, message) in [
+        (line_separator, "the line separator must be non-empty and on one line"),
+        (line_break, "the line break marker must be non-empty and on one line"),
+        (comment_prefix, "the comment prefix must be non-empty and on one line"),
+    ] {
+        if !is_valid_marker(marker) {
+            return Err(Error::InvalidMarker(message));
+        }
+    }
+    // Marker collisions are intentionally omitted
+    if line_separator == line_break {
+        return Err(Error::InvalidMarker(
+            "the line separator and the line break marker must differ",
+        ));
+    }
 
+    let next = Config::new(line_separator, line_break, comment_prefix);
     CONFIG.store(Box::leak(Box::new(next)), Ordering::Release);
+    Ok(())
 }
 
 /// Whether `marker` can be told apart in a line of a `.txt` file.
@@ -100,18 +113,7 @@ fn is_valid_marker(marker: &str) -> bool {
 /// Panics if `sep` is empty or contains a line feed: every line would then split in the wrong place. Also panics if it
 /// equals the line break marker.
 pub fn set_line_separator(sep: &'static str) {
-    assert!(
-        is_valid_marker(sep),
-        "the line separator must be non-empty and on one line"
-    );
-    // Checked against the config being replaced, under the setters' lock.
-    update_config(|config| {
-        assert!(
-            sep != config.line_break,
-            "the line separator and the line break marker must differ"
-        );
-        config.line_separator = sep;
-    });
+    try_update_markers(|current| (sep, current.line_break, current.comment_prefix)).unwrap();
 }
 
 /// Sets the marker that stands in for a line break in `.txt` files (default `\#`).
@@ -123,17 +125,7 @@ pub fn set_line_separator(sep: &'static str) {
 /// Panics if `brk` is empty or contains a line feed: it could not stand in for one. Also panics if it equals the line
 /// separator.
 pub fn set_line_break(brk: &'static str) {
-    assert!(
-        is_valid_marker(brk),
-        "the line break marker must be non-empty and on one line"
-    );
-    update_config(|config| {
-        assert!(
-            brk != config.line_separator,
-            "the line separator and the line break marker must differ"
-        );
-        config.line_break = brk;
-    });
+    try_update_markers(|current| (current.line_separator, brk, current.comment_prefix)).unwrap();
 }
 
 /// Sets the prefix that starts comment lines in `.txt` files (default `<!>`). The metadata comments (`ID`, `NAME`, `ORDER`, and so on) are derived from it.
@@ -144,11 +136,7 @@ pub fn set_line_break(brk: &'static str) {
 ///
 /// Panics if `prefix` is empty or contains a line feed: every line would then read as a comment.
 pub fn set_comment_prefix(prefix: &'static str) {
-    assert!(
-        is_valid_marker(prefix),
-        "the comment prefix must be non-empty and on one line"
-    );
-    update_config(|config| *config = Config::new(config.line_separator, config.line_break, prefix));
+    try_update_markers(|current| (current.line_separator, current.line_break, prefix)).unwrap();
 }
 
 /// Sets all three translation-file markers atomically, so swapping `--line-separator` and `--line-break` never fails
@@ -160,23 +148,20 @@ pub fn set_comment_prefix(prefix: &'static str) {
 ///
 /// Panics if any marker is empty or contains a carriage return or line feed, or if `line_separator == line_break`.
 pub fn set_markers(line_separator: &'static str, line_break: &'static str, comment_prefix: &'static str) {
-    assert!(
-        is_valid_marker(line_separator),
-        "the line separator must be non-empty and on one line"
-    );
-    assert!(
-        is_valid_marker(line_break),
-        "the line break marker must be non-empty and on one line"
-    );
-    assert!(
-        is_valid_marker(comment_prefix),
-        "the comment prefix must be non-empty and on one line"
-    );
-    assert!(
-        line_separator != line_break,
-        "the line separator and the line break marker must differ"
-    );
-    update_config(|config| *config = Config::new(line_separator, line_break, comment_prefix));
+    try_set_markers(line_separator, line_break, comment_prefix).unwrap();
+}
+
+/// Sets all three translation-file markers atomically, leaving them unchanged on error.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidMarker`] for empty or multiline markers or identical separator and line break.
+pub fn try_set_markers(
+    line_separator: &'static str,
+    line_break: &'static str,
+    comment_prefix: &'static str,
+) -> Result<(), Error> {
+    try_update_markers(|_| (line_separator, line_break, comment_prefix))
 }
 
 /// The current line separator. `<#>` unless [`set_line_separator`] was called.
@@ -237,20 +222,21 @@ pub(crate) fn get_script_comment() -> &'static str {
     &config().script_comment
 }
 
+/// `content` without a leading UTF-8 byte order mark.
+pub(crate) fn strip_bom(content: &str) -> &str {
+    content.strip_prefix('\u{feff}').unwrap_or(content)
+}
+
 mod hasher;
 
-/// Default separators, prefixes and file names.
 pub mod constants;
 pub mod core;
-/// Conversion between RPG Maker data files and JSON.
 pub mod json;
 pub(crate) mod json_doc;
 pub(crate) mod marshal_compat;
-/// The high-level [`Processor`], which reads and writes whole game directories.
 pub mod processors;
 pub mod save;
 pub mod serde;
-/// Option types, data types and the [`Error`] type.
 pub mod types;
 
 pub use constants::{

@@ -7,21 +7,21 @@ use clap::{
 use clap_verbosity_flag::{InfoLevel, Verbosity};
 use encoding_rs::{Encoding, UTF_8};
 use rvpacker_lib::{
-    BaseFlags, HashMap, Mode, Processor, RPGMFileType, RVPACKER_IGNORE_FILE, RVPACKER_METADATA_FILE,
-    find_ignoring_case, get_comment_prefix, get_ini_title, get_ini_title_rm2k, get_line_break, get_line_separator,
-    json,
+    BaseFlags, DEFAULT_COMMENT_PREFIX, DEFAULT_LINE_BREAK, DEFAULT_LINE_SEPARATOR, HashMap, Mode, Processor,
+    RPGMFileType, RVPACKER_METADATA_FILE, find_ignoring_case, get_comment_prefix, get_ini_title, get_ini_title_rm2k,
+    get_line_break, get_line_separator, json,
     processors::write_translation_file,
     serde::{
         export_csv, export_json, export_xlsx, export_xml, export_yaml, import_csv, import_json, import_xlsx,
         import_xml, import_yaml,
     },
-    set_markers,
+    try_set_markers,
     types::{DuplicateMode, EngineType, FileFlags},
 };
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeMap};
 use serde_json::{from_str, to_string};
 use std::{
-    fs::{File, create_dir_all, read, read_dir, read_to_string, write},
+    fs::{File, create_dir_all, read, read_dir, read_to_string},
     io::{BufRead, BufReader, stdin},
     mem::take,
     path::{Path, PathBuf},
@@ -32,8 +32,8 @@ use std::{
 mod archive;
 mod asset;
 
-use archive::{ArchiveCommand, Wording, execute as execute_archive, extract_entries};
-use asset::{AssetCommand, AssetOptions, execute as execute_asset};
+use archive::{ArchiveCommand, execute as execute_archive, extract_entries};
+use asset::{AssetCommand, execute as execute_asset};
 
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
@@ -202,11 +202,18 @@ fn resolve_file_kind(name: &str) -> Result<FileFlags, String> {
     })
 }
 
+/// A bare file name has an empty parent, which is not a usable directory.
+pub(crate) fn parent_or_dot(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
 /// Parses a codepage by its WHATWG label (`shift-jis`, `windows-1251`, ...).
 ///
 /// Rejects non-ASCII-compatible codepages (UTF-16 and friends): decoding game text as one silently produces garbage.
 /// Game files often carry no encoding, so the user has to name one. The `euc-kr` label is UHC/CP949.
-fn parse_encoding(label: &str) -> Result<&'static Encoding, String> {
+pub(crate) fn parse_encoding(label: &str) -> Result<&'static Encoding, String> {
     let encoding = Encoding::for_label(label.as_bytes()).ok_or_else(|| format!("`{label}` is not a known encoding"))?;
 
     if !encoding.is_ascii_compatible() {
@@ -233,8 +240,18 @@ struct Metadata {
     /// Absent in older metadata, meaning off.
     #[serde(default)]
     map_events: bool,
+    /// Whether `read` used `--use-ini-title` (with `--read-encoding`) to override the game title.
+    #[serde(default)]
+    use_ini_title: bool,
     #[serde(serialize_with = "serialize_sorted_hashes")]
     hashes: Option<HashMap<String, u64>>,
+}
+
+pub(crate) fn confirm(prompt: &str, mut reader: impl BufRead) -> std::io::Result<bool> {
+    println!("{prompt}");
+    let mut input = String::with_capacity(4);
+    reader.read_line(&mut input)?;
+    Ok(input.trim_end() == "Y")
 }
 
 // serde's serialize_with hands the field over as &Option<T>, so the reference has to stay.
@@ -261,38 +278,13 @@ where
 /// an [`Encoding`], for [`Processor::read_encoding`]/[`Processor::write_encoding`].
 fn resolve_encoding(label: Option<&str>) -> Option<&'static Encoding> {
     let label = label?;
-    let Some(encoding) = Encoding::for_label(label.as_bytes()) else {
-        eprintln!("warning: `{label}` is not a recognized encoding; ignoring it");
-        return None;
-    };
-
-    if !encoding.is_ascii_compatible() {
-        eprintln!("warning: `{label}` is not ASCII-compatible; ignoring it");
-        return None;
+    match parse_encoding(label) {
+        Ok(encoding) => Some(encoding),
+        Err(reason) => {
+            eprintln!("warning: {reason}; ignoring it");
+            None
+        }
     }
-
-    Some(encoding)
-}
-
-pub(crate) fn existing_dir_ignoring_case(directory: &Path, name: &str) -> Option<PathBuf> {
-    read_dir(directory)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .find(|entry| entry.file_name().eq_ignore_ascii_case(name) && entry.path().is_dir())
-        .map(|entry| entry.path())
-}
-
-fn valid_marker(marker: &str) -> bool {
-    !marker.is_empty() && !marker.as_bytes().iter().any(|&byte| matches!(byte, b'\r' | b'\n'))
-}
-
-fn parse_marker(marker: &str) -> Result<String, String> {
-    if !valid_marker(marker) {
-        return Err("marker must be non-empty and on one line".to_owned());
-    }
-
-    Ok(marker.to_owned())
 }
 
 fn apply_format_overrides(
@@ -304,30 +296,12 @@ fn apply_format_overrides(
         return Ok(());
     }
 
-    for (name, value) in [
-        ("Line separator", line_separator),
-        ("Line break marker", line_break),
-        ("Comment prefix", comment_prefix),
-    ] {
-        if let Some(value) = value
-            && !valid_marker(value)
-        {
-            bail!("{name} must be non-empty and on one line.");
-        }
-    }
-
-    let default_sep: &str = get_line_separator();
-    let default_break: &str = get_line_break();
-    if line_separator.map_or(default_sep, String::as_str) == line_break.map_or(default_break, String::as_str) {
-        bail!("The line separator and the line break marker must differ.");
-    }
-
     let leak = |value: &String| Box::leak(value.clone().into_boxed_str()) as &'static str;
-    set_markers(
+    try_set_markers(
         line_separator.map_or_else(get_line_separator, leak),
         line_break.map_or_else(get_line_break, leak),
         comment_prefix.map_or_else(get_comment_prefix, leak),
-    );
+    )?;
 
     Ok(())
 }
@@ -527,9 +501,6 @@ enum Command {
 
     /// Decrypts/encrypts RPG Maker MV/MZ audio and image assets, without any game parsing. Uses `-i`/`-o` as directories
     Asset {
-        #[command(flatten)]
-        options: AssetOptions,
-
         #[command(subcommand)]
         command: AssetCommand,
     },
@@ -556,15 +527,15 @@ struct Cli {
     output_dir: Option<PathBuf>,
 
     /// Separator between the source and translation columns. Defaults to `<#>`; unset uses the value in `.rvpacker-metadata`.
-    #[arg(long, global = true, value_name = "SEPARATOR", value_parser = parse_marker, display_order = 4)]
+    #[arg(long, global = true, value_name = "SEPARATOR", display_order = 4)]
     line_separator: Option<String>,
 
     /// Marker that line breaks are normalized to in translation files. Defaults to `\#`; unset uses the value in `.rvpacker-metadata`.
-    #[arg(long, global = true, value_name = "BREAK", value_parser = parse_marker, display_order = 5)]
+    #[arg(long, global = true, value_name = "BREAK", display_order = 5)]
     line_break: Option<String>,
 
     /// Prefix marking a translation line as a comment (`ID`, `NAME`, ignore entries, ...). Defaults to `<!>`; unset uses the value in `.rvpacker-metadata`.
-    #[arg(long, global = true, value_name = "PREFIX", value_parser = parse_marker, display_order = 6)]
+    #[arg(long, global = true, value_name = "PREFIX", display_order = 6)]
     comment_prefix: Option<String>,
 
     /// Codepage to decode the game's own text with. Needed for RPG Maker 2000/2003 and XP/VX `Scripts.*`, which store
@@ -623,7 +594,6 @@ struct Session<'a> {
 
     source_path: PathBuf,
     translation_path: PathBuf,
-    ignore_file_path: PathBuf,
 
     archive_path: Option<PathBuf>,
     output_dir: PathBuf,
@@ -655,7 +625,6 @@ impl<'a> Session<'a> {
 
         let translation_path = output_dir.join("translation");
         let metadata_file_path = translation_path.join(RVPACKER_METADATA_FILE);
-        let ignore_file_path = translation_path.join(RVPACKER_IGNORE_FILE);
 
         // 2000/2003 keep their files at the project root with no `data`/`Data` directory, so check `RPG_RT.ldb` first.
         let rm2k_database_path = find_ignoring_case(&input_dir, "RPG_RT.ldb");
@@ -664,7 +633,7 @@ impl<'a> Session<'a> {
             (EngineType::RM2K, input_dir.clone(), rm2k_database_path, None)
         } else {
             // Archive-only games get their data directory when `read` extracts the archive.
-            let source_path = existing_dir_ignoring_case(&input_dir, "Data").unwrap_or_else(|| input_dir.join("Data"));
+            let source_path = find_ignoring_case(&input_dir, "Data");
 
             let archive = |name| {
                 let path = find_ignoring_case(&input_dir, name);
@@ -730,7 +699,6 @@ impl<'a> Session<'a> {
             metadata_file_path,
             source_path,
             translation_path,
-            ignore_file_path,
             archive_path,
             output_dir,
             line_separator,
@@ -864,6 +832,7 @@ impl<'a> Session<'a> {
             read_encoding: self.read_encoding.clone().or(recorded.read_encoding),
             // A flag can only turn the headers on. To turn them off, delete `.rvpacker-metadata`.
             map_events: map_events || recorded.map_events,
+            use_ini_title: recorded.use_ini_title,
             hashes: recorded.hashes,
         }
     }
@@ -872,23 +841,72 @@ impl<'a> Session<'a> {
         &self,
         duplicate_mode: Option<DuplicateMode>,
         map_events: bool,
-        ignore_broken: bool,
-    ) -> Result<Metadata> {
+        read_mode: Option<Mode>,
+    ) -> Result<(Metadata, Option<&'static Encoding>)> {
         let recorded = match parse_metadata(&self.metadata_file_path) {
             Ok(recorded) => recorded,
-            Err(error) if ignore_broken => {
+            Err(error) if read_mode.is_some_and(Mode::is_default) => {
                 eprintln!("warning: ignoring the unreadable `.rvpacker-metadata`: {error:#}");
                 None
             }
             Err(error) => return Err(error),
         };
+        let mut resolved_saved: Option<Option<&'static Encoding>> = None;
+        if read_mode.is_some_and(|mode| mode.is_append() || mode.is_default_default())
+            && let Some(saved) = &recorded
+        {
+            for (name, requested, current) in [
+                (
+                    "line separator",
+                    &self.line_separator,
+                    saved.line_separator.as_deref().unwrap_or(DEFAULT_LINE_SEPARATOR),
+                ),
+                (
+                    "line break",
+                    &self.line_break,
+                    saved.line_break.as_deref().unwrap_or(DEFAULT_LINE_BREAK),
+                ),
+                (
+                    "comment prefix",
+                    &self.comment_prefix,
+                    saved.comment_prefix.as_deref().unwrap_or(DEFAULT_COMMENT_PREFIX),
+                ),
+            ] {
+                if requested.as_deref().is_some_and(|value| value != current) {
+                    bail!("Translation files use `{current}` as the {name}. Pass `-r force` to rebuild them.");
+                }
+            }
+            if duplicate_mode.is_some_and(|mode| mode != saved.duplicate_mode) {
+                bail!("Translation files use a different duplicate mode. Pass `-r force` to rebuild them.");
+            }
+            let current_encoding = saved.read_encoding.as_deref().unwrap_or("UTF-8");
+            let saved_resolved = resolve_encoding(saved.read_encoding.as_deref());
+            resolved_saved = Some(saved_resolved);
+            let saved_encoding = saved_resolved.unwrap_or(UTF_8);
+            if let Some(requested) = self.read_encoding.as_deref()
+                && resolve_encoding(Some(requested)) != Some(saved_encoding)
+            {
+                bail!(
+                    "Translation files use `{current_encoding}` as the read encoding. Pass `-r force` to rebuild them."
+                );
+            }
+            if map_events && !saved.map_events && read_mode.is_some_and(Mode::is_default_default) {
+                bail!(
+                    "Translation files were read without `--map-events`. Pass `-r force` or `-r append` to add event headers."
+                );
+            }
+        }
         let metadata = self.merge_metadata(duplicate_mode, map_events, recorded);
         apply_format_overrides(
             metadata.line_separator.as_ref(),
             metadata.line_break.as_ref(),
             metadata.comment_prefix.as_ref(),
         )?;
-        Ok(metadata)
+        let resolved_read_encoding = match (self.read_encoding.as_deref(), resolved_saved) {
+            (None, Some(resolved)) => resolved,
+            _ => resolve_encoding(metadata.read_encoding.as_deref()),
+        };
+        Ok((metadata, resolved_read_encoding))
     }
 
     /// Extracts the `.rgss` archive into the input directory unless the system file already exists. Names decode with
@@ -913,7 +931,6 @@ impl<'a> Session<'a> {
             encoding,
             None,
             "input directory",
-            Wording::Read,
             canonical_archive.as_deref(),
         )?;
 
@@ -925,7 +942,7 @@ impl<'a> Session<'a> {
         }
 
         // The archive itself decides the `data`/`Data` casing on case-sensitive filesystems.
-        if let Some(extracted_data) = existing_dir_ignoring_case(&self.input_dir, "Data") {
+        if let Some(extracted_data) = Some(find_ignoring_case(&self.input_dir, "Data")).filter(|p| p.is_dir()) {
             self.source_path = extracted_data;
             if let Some(name) = self.system_file_path.file_name().and_then(|name| name.to_str()) {
                 self.system_file_path = find_ignoring_case(&self.source_path, name);
@@ -935,7 +952,7 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    pub fn execute_read(&mut self, args: ReadArgs, mut confirmation: impl BufRead) -> Result<(), anyhow::Error> {
+    pub fn execute_read(&mut self, args: ReadArgs, confirmation: impl BufRead) -> Result<(), anyhow::Error> {
         if let Some(encoding) = args.probe_ini_title {
             return self.print_ini_title(encoding);
         }
@@ -962,38 +979,33 @@ impl<'a> Session<'a> {
             unreachable!("the read-mode parser only accepts `Read` variants")
         };
 
-        if force && !silent {
+        let (
+            Metadata {
+                duplicate_mode,
+                line_separator,
+                line_break,
+                comment_prefix,
+                read_encoding,
+                map_events,
+                use_ini_title: recorded_use_ini_title,
+                hashes,
+            },
+            resolved_read_encoding,
+        ) = self.load_metadata(duplicate_mode, cli_map_events, Some(read_mode))?;
+
+        if force && !append && !silent {
             let start = Instant::now();
-            println!("WARNING! Force mode will forcefully rewrite all your translation files. Input 'Y' to continue.");
-
-            let mut buf = String::with_capacity(4);
-            confirmation.read_line(&mut buf)?;
-
             // Non-zero exit, so a script can't mistake a read that never ran for a successful one.
-            if buf.trim_end() != "Y" {
+            if !confirm(
+                "WARNING! Force mode will forcefully rewrite all your translation files. Input 'Y' to continue.",
+                confirmation,
+            )? {
                 bail!("Aborted.");
             }
 
             // The time spent waiting for the answer isn't the tool's.
             *self.start_time += start.elapsed();
         }
-
-        if append && ignore && !self.ignore_file_path.exists() {
-            bail!("`.rvpacker-ignore` file does not exist. Aborting execution.");
-        }
-
-        // Without `append`, metadata only supplies settings, so a broken file must not block a re-read that replaces it.
-        let Metadata {
-            duplicate_mode,
-            line_separator,
-            line_break,
-            comment_prefix,
-            read_encoding,
-            map_events,
-            hashes,
-        } = self.load_metadata(duplicate_mode, cli_map_events, !append)?;
-
-        let resolved_read_encoding = resolve_encoding(read_encoding.as_deref());
 
         self.extract_archive(resolved_read_encoding)?;
 
@@ -1024,6 +1036,7 @@ impl<'a> Session<'a> {
             comment_prefix,
             read_encoding,
             map_events,
+            use_ini_title: recorded_use_ini_title || (use_ini_title && resolved_read_encoding.is_some()),
             hashes: Some(processor.hashes),
         };
 
@@ -1048,11 +1061,14 @@ impl<'a> Session<'a> {
         let skip_events = self.skip_event_kinds(skip_events)?;
 
         // Event headers are comments in the translation files, `write` has nothing to do with them.
-        let Metadata {
-            duplicate_mode,
-            read_encoding,
-            ..
-        } = self.load_metadata(duplicate_mode, false, false)?;
+        let (
+            Metadata {
+                duplicate_mode,
+                use_ini_title,
+                ..
+            },
+            resolved_read_encoding,
+        ) = self.load_metadata(duplicate_mode, false, None)?;
 
         let mut processor = Processor {
             mode: Mode::Write,
@@ -1061,19 +1077,71 @@ impl<'a> Session<'a> {
             duplicate_mode,
             skip_maps: skip_maps.0,
             skip_events,
-            read_encoding: resolve_encoding(read_encoding.as_deref()),
+            read_encoding: resolved_read_encoding,
             write_encoding: self.write_encoding,
             ..Default::default()
         };
 
+        // RM2K looks up the translation in terms.txt by the source INI title.
+        let source_title = self.ini_game_title(
+            use_ini_title
+                && self.engine_type == EngineType::RM2K
+                && file_flags.contains(FileFlags::Database)
+                && self.rpg_rt_ini_path.exists(),
+            processor.read_encoding.or(Some(UTF_8)),
+        );
+        processor.game_title.clone_from(&source_title);
+
+        let output = self.output_dir.join("output");
         processor.process(
             self.engine_type,
             &self.source_path,
             &self.translation_path,
-            Some(&self.output_dir.join("output")),
+            Some(&output),
         )?;
 
+        if !processor.game_title.is_empty() && processor.game_title != source_title {
+            self.write_rm2k_title(&output, &processor.game_title).with_context(|| {
+                format!(
+                    "game files were already written to {}, but updating RPG_RT.ini failed",
+                    output.display()
+                )
+            })?;
+        }
+
         Ok(())
+    }
+
+    fn write_rm2k_title(&self, output: &Path, title: &str) -> Result<()> {
+        if title.contains(['\r', '\n', '\0']) {
+            bail!("RPG_RT.ini requires a single-line GameTitle without NUL bytes.");
+        }
+        let encoding = self.write_encoding.unwrap_or(UTF_8);
+        let (encoded, _, unmappable) = encoding.encode(title);
+        if unmappable {
+            bail!("Cannot encode RPG_RT.ini GameTitle as {}.", encoding.name());
+        }
+
+        let mut ini = read(&self.rpg_rt_ini_path).with_context(|| self.rpg_rt_ini_path.display().to_string())?;
+        let has_bom = ini.starts_with(b"\xef\xbb\xbf");
+        if has_bom && encoding != UTF_8 {
+            // Drop the UTF-8 BOM when writing a legacy codepage so BOM-aware tools don't decode it as UTF-8.
+            ini.drain(..3);
+        }
+        let start = if has_bom && encoding == UTF_8 { 3 } else { 0 };
+        let mut offset = start;
+        for line in ini[start..].split(|&byte| matches!(byte, b'\r' | b'\n')) {
+            if let Some(eq) = line.iter().position(|&byte| byte == b'=')
+                && line[..eq].trim_ascii().eq_ignore_ascii_case(b"GameTitle")
+            {
+                ini.splice(offset + eq + 1..offset + line.len(), encoded.iter().copied());
+                create_dir_all(output)?;
+                write_translation_file(&output.join("RPG_RT.ini"), ini)?;
+                return Ok(());
+            }
+            offset += line.len() + 1;
+        }
+        bail!("Missing GameTitle in {}.", self.rpg_rt_ini_path.display())
     }
 
     pub fn execute_purge(&self, args: PurgeArgs) -> Result<(), anyhow::Error> {
@@ -1093,12 +1161,14 @@ impl<'a> Session<'a> {
         let create_ignore = args.create_ignore;
 
         // Without the headers on, purge rewrites the map files and drops the ones `read --map-events` wrote.
-        let Metadata {
-            duplicate_mode,
-            read_encoding,
-            map_events,
-            ..
-        } = self.load_metadata(duplicate_mode, args.map_events, false)?;
+        let (
+            Metadata {
+                duplicate_mode,
+                map_events,
+                ..
+            },
+            resolved_read_encoding,
+        ) = self.load_metadata(duplicate_mode, args.map_events, None)?;
 
         let mut flags = BaseFlags::empty();
         flags.set(BaseFlags::CreateIgnore, create_ignore);
@@ -1111,7 +1181,7 @@ impl<'a> Session<'a> {
             skip_maps: skip_maps.0,
             skip_events,
             map_events,
-            read_encoding: resolve_encoding(read_encoding.as_deref()),
+            read_encoding: resolved_read_encoding,
             write_encoding: None,
             ..Default::default()
         };
@@ -1124,12 +1194,18 @@ impl<'a> Session<'a> {
     pub fn execute_json(&mut self, subcommand: &JsonSubcommand) -> Result<(), anyhow::Error> {
         use json::{generate, generate_rm2k, write, write_rm2k};
 
-        let Metadata { read_encoding, .. } = self.load_metadata(None, false, false)?;
-
         let json_path = self.output_dir.join("json");
         let json_output_path = self.output_dir.join("json-output");
 
         if self.engine_type == EngineType::RM2K {
+            reject_unsupported_encoding_flags(
+                self.read_encoding.is_some(),
+                self.write_encoding.is_some(),
+                self.archive_read_encoding.is_some(),
+                (false, false, false),
+                |flag| format!("`{flag}` is not supported for RPG Maker 2000/2003 JSON commands."),
+            )?;
+
             match subcommand {
                 JsonSubcommand::Generate { read_mode } => {
                     let force = matches!(read_mode, Mode::Read { force: true, .. });
@@ -1143,10 +1219,11 @@ impl<'a> Session<'a> {
             return Ok(());
         }
 
+        let (_, read_encoding) = self.load_metadata(None, false, None)?;
+
         match subcommand {
             JsonSubcommand::Generate { read_mode } => {
                 let force = matches!(read_mode, Mode::Read { force: true, .. });
-                let read_encoding = resolve_encoding(read_encoding.as_deref());
                 self.extract_archive(read_encoding)?;
                 generate(&self.source_path, &json_path, force, read_encoding)?;
             }
@@ -1169,42 +1246,26 @@ impl<'a> Session<'a> {
             bail!("`{}` directory does not exist.", self.translation_path.display());
         }
 
-        let _ = self.load_metadata(None, false, false)?;
+        let _ = self.load_metadata(None, false, None)?;
 
         let serde_path = self.serde_dir();
 
         match subcommand {
             SerdeSubcommand::Export { format } => {
+                let exported =
+                    collect_serde_files(&self.translation_path, "txt", &serde_path, format.extension(), |path| {
+                        let content = read_to_string(path).with_context(|| path.display().to_string())?;
+                        match format {
+                            SerdeFormat::Json => export_json(&content).map(String::into_bytes),
+                            SerdeFormat::Csv => export_csv(&content).map(String::into_bytes),
+                            SerdeFormat::Xml => export_xml(&content).map(String::into_bytes),
+                            SerdeFormat::Xlsx => export_xlsx(&content),
+                            SerdeFormat::Yaml => export_yaml(&content).map(String::into_bytes),
+                        }
+                        .map_err(|e| anyhow!("{}: {e}", path.display()))
+                    })?;
                 create_dir_all(&serde_path)?;
-
-                for entry in read_dir(&self.translation_path)? {
-                    let path = entry?.path();
-
-                    if !path.is_file()
-                        || !path
-                            .extension()
-                            .and_then(|ext| ext.to_str())
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
-                    {
-                        continue;
-                    }
-
-                    let stem = path.file_stem().unwrap().to_string_lossy();
-                    let output_path = serde_path.join(format!("{stem}.{}", format.extension()));
-                    let content = read_to_string(&path).with_context(|| path.display().to_string())?;
-
-                    let exported = match format {
-                        SerdeFormat::Json => export_json(&content).map(String::into_bytes),
-                        SerdeFormat::Csv => export_csv(&content).map(String::into_bytes),
-                        SerdeFormat::Xml => export_xml(&content).map(String::into_bytes),
-                        SerdeFormat::Xlsx => export_xlsx(&content),
-                        SerdeFormat::Yaml => export_yaml(&content).map(String::into_bytes),
-                    }
-                    .map_err(|e| anyhow!("{}: {e}", path.display()))?;
-
-                    write(&output_path, exported).with_context(|| output_path.display().to_string())?;
-                    println!("{}: Successfully exported.", output_path.display());
-                }
+                write_serde_files(exported, "exported")?;
             }
             SerdeSubcommand::Import { format } => {
                 if !serde_path.exists() {
@@ -1214,38 +1275,19 @@ impl<'a> Session<'a> {
                     );
                 }
 
-                // Convert everything before writing anything, so that a broken file doesn't leave the translation
-                // directory half-imported.
-                let mut imported = Vec::new();
-
-                for entry in read_dir(&serde_path)? {
-                    let path = entry?.path();
-
-                    if !path.is_file()
-                        || !path
-                            .extension()
-                            .and_then(|ext| ext.to_str())
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case(format.extension()))
-                    {
-                        continue;
-                    }
-
-                    let stem = path.file_stem().unwrap().to_string_lossy();
-                    let output_path = self.translation_path.join(format!("{stem}.txt"));
-
-                    let text = || read_to_string(&path).with_context(|| path.display().to_string());
-
-                    let content = match format {
-                        SerdeFormat::Json => import_json(&text()?),
-                        SerdeFormat::Csv => import_csv(&text()?),
-                        SerdeFormat::Xml => import_xml(&text()?),
-                        SerdeFormat::Xlsx => import_xlsx(&read(&path).with_context(|| path.display().to_string())?),
-                        SerdeFormat::Yaml => import_yaml(&text()?),
-                    }
-                    .map_err(|e| anyhow!("{}: {e}", path.display()))?;
-
-                    imported.push((output_path, content));
-                }
+                let imported =
+                    collect_serde_files(&serde_path, format.extension(), &self.translation_path, "txt", |path| {
+                        let text = || read_to_string(path).with_context(|| path.display().to_string());
+                        match format {
+                            SerdeFormat::Json => import_json(&text()?),
+                            SerdeFormat::Csv => import_csv(&text()?),
+                            SerdeFormat::Xml => import_xml(&text()?),
+                            SerdeFormat::Xlsx => import_xlsx(&read(path).with_context(|| path.display().to_string())?),
+                            SerdeFormat::Yaml => import_yaml(&text()?),
+                        }
+                        .map(String::into_bytes)
+                        .map_err(|e| anyhow!("{}: {e}", path.display()))
+                    })?;
 
                 if imported.is_empty() {
                     bail!(
@@ -1255,15 +1297,107 @@ impl<'a> Session<'a> {
                     );
                 }
 
-                for (output_path, content) in imported {
-                    write_translation_file(&output_path, content)?;
-                    println!("{}: Successfully imported.", output_path.display());
-                }
+                write_serde_files(imported, "imported")?;
             }
         }
 
         Ok(())
     }
+}
+
+/// Converts every matching file in `source_dir` before writing anything, so a broken file doesn't leave `output_dir`
+/// half-written.
+fn collect_serde_files(
+    source_dir: &Path,
+    source_ext: &'static str,
+    output_dir: &Path,
+    output_ext: &str,
+    convert: impl Fn(&Path) -> Result<Vec<u8>>,
+) -> Result<Vec<(PathBuf, Vec<u8>)>> {
+    let mut converted = Vec::new();
+    for entry in read_dir(source_dir)? {
+        let path = entry?.path();
+        if !path.is_file() || asset::matching_extension(&path, &[source_ext]).is_none() {
+            continue;
+        }
+        let output_path = output_dir.join(path.file_name().unwrap()).with_extension(output_ext);
+        converted.push((output_path, convert(&path)?));
+    }
+    Ok(converted)
+}
+
+fn write_serde_files(files: Vec<(PathBuf, Vec<u8>)>, verb: &str) -> Result<()> {
+    for (output_path, bytes) in files {
+        write_translation_file(&output_path, bytes)?;
+        println!("{}: Successfully {verb}.", output_path.display());
+    }
+    Ok(())
+}
+
+fn reject_unsupported_encoding_flags(
+    has_read: bool,
+    has_write: bool,
+    has_archive: bool,
+    allowed: (bool, bool, bool),
+    message: impl Fn(&str) -> String,
+) -> Result<()> {
+    for (present, is_allowed, flag) in [
+        (has_read, allowed.0, "--read-encoding"),
+        (has_write, allowed.1, "--write-encoding"),
+        (has_archive, allowed.2, "--archive-read-encoding"),
+    ] {
+        if present && !is_allowed {
+            bail!("{}", message(flag));
+        }
+    }
+    Ok(())
+}
+
+fn reject_session_flags(cli: &Cli, subcommand: &str) -> Result<()> {
+    for (present, flag) in [
+        (cli.line_separator.is_some(), "--line-separator"),
+        (cli.line_break.is_some(), "--line-break"),
+        (cli.comment_prefix.is_some(), "--comment-prefix"),
+    ] {
+        if present {
+            bail!("`{flag}` is not supported by `{subcommand}`.");
+        }
+    }
+    let hint = if subcommand == "archive" {
+        " Use `--encoding` for archive subcommands."
+    } else {
+        ""
+    };
+    reject_unsupported_encoding_flags(
+        cli.read_encoding.is_some(),
+        cli.write_encoding.is_some(),
+        cli.archive_read_encoding.is_some(),
+        (false, false, false),
+        |flag| format!("`{flag}` is not supported by `{subcommand}`.{hint}"),
+    )
+}
+
+fn reject_encoding_flags(cli: &Cli) -> Result<()> {
+    let (subcommand, allowed) = match &cli.command {
+        Command::Read(_) => ("read", (true, false, true)),
+        Command::Write(_) => ("write", (true, true, false)),
+        Command::Purge(_) => ("purge", (false, false, false)),
+        Command::Json {
+            subcommand: JsonSubcommand::Generate { .. },
+        } => ("json generate", (true, false, true)),
+        Command::Json {
+            subcommand: JsonSubcommand::Write,
+        } => ("json write", (false, true, false)),
+        Command::Serde { .. } => ("serde", (false, false, false)),
+        Command::Asset { .. } | Command::Archive { .. } => return Ok(()),
+    };
+    reject_unsupported_encoding_flags(
+        cli.read_encoding.is_some(),
+        cli.write_encoding.is_some(),
+        cli.archive_read_encoding.is_some(),
+        allowed,
+        |flag| format!("`{flag}` is not supported by `{subcommand}`."),
+    )
 }
 
 fn main() -> Result<()> {
@@ -1281,18 +1415,21 @@ fn main() -> Result<()> {
         .init();
 
     // These commands don't read a game, so they run before `Session` looks for one in the input directory.
-    if let Command::Asset { options, command } = &cli.command {
-        execute_asset(options, *command, &cli.input_dir, cli.output_dir.as_deref())?;
+    if let Command::Asset { command } = &cli.command {
+        reject_session_flags(&cli, "asset")?;
+        execute_asset(command, &cli.input_dir, cli.output_dir.as_deref())?;
         println!("Elapsed: {:.2}s", start_time.elapsed().as_secs_f32());
         return Ok(());
     }
 
     if let Command::Archive { subcommand } = &cli.command {
+        reject_session_flags(&cli, "archive")?;
         execute_archive(subcommand, &cli.input_dir, cli.output_dir.as_deref())?;
         println!("Elapsed: {:.2}s", start_time.elapsed().as_secs_f32());
         return Ok(());
     }
 
+    reject_encoding_flags(&cli)?;
     let mut session = Session::new(&mut cli, &mut start_time)?;
 
     match cli.command {

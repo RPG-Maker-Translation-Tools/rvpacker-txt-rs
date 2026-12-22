@@ -1,10 +1,13 @@
+mod common;
+
+use common::{APPEND, filled};
 use encoding_rs::SHIFT_JIS;
 use rm2k::{
     engine::Engine,
     file::{load_database, load_tree_map},
 };
 use rvpacker_txt_rs_lib::{
-    DuplicateMode, EngineType, Mode, ProcessedData,
+    DuplicateMode, EngineType, Mode,
     core::Base,
     json::{
         generate_rm2k_database_file, generate_rm2k_map_file, generate_rm2k_save_file, generate_rm2k_tree_map_file,
@@ -14,11 +17,6 @@ use rvpacker_txt_rs_lib::{
 
 /// The tree the fuzzed map is looked up in, as `Map0001.lmu`.
 const TREE: &[u8] = include_bytes!("../../tests/RM2K/RPG_RT.lmt");
-
-const APPEND: Mode = Mode::Read {
-    append: true,
-    force: false,
-};
 
 /// What the selector sets on every [`Base`].
 #[derive(Clone, Copy)]
@@ -48,11 +46,6 @@ const fn modes(config: Config) -> &'static [Mode] {
     } else {
         &[Mode::Write, Mode::Purge]
     }
-}
-
-/// A read's output with every empty translation filled, so writing it back changes the game.
-fn filled(data: &ProcessedData) -> String {
-    String::from_utf8_lossy(data.as_ref()).replace("<#>\n", "<#>x\n")
 }
 
 fn translate_map(file: &[u8], config: Config) {
@@ -102,6 +95,17 @@ fn translate_database(file: &[u8], config: Config) {
         states => process_rm2k_states,
         terms => process_rm2k_terms
     );
+
+    if config.engine.is_2k3() {
+        let commands = &mut database.value.battlecommands.commands;
+        if let Ok(Some(data)) = base(Mode::read(), config).process_rm2k_battle_commands(commands, None) {
+            let text = filled(&data);
+
+            for &mode in modes(config) {
+                let _ = base(mode, config).process_rm2k_battle_commands(commands, Some(&text));
+            }
+        }
+    }
 }
 
 /// Layout: `[file, selector]`, so that a plain file is a seed too. Selector bits: 0-1 file kind, 3 engine, 4 translation

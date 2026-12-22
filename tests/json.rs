@@ -1,8 +1,3 @@
-//! Round trips through the `json` module: every Marshal file in a project turned
-//! into JSON (or, for `Scripts`, into Ruby) and written back.
-//!
-//! Only the older engines have Marshal files; MV and MZ ship JSON already.
-
 use rvpacker_txt_rs_lib::{
     EngineType, Error,
     json::{generate, generate_file, write},
@@ -81,10 +76,7 @@ mod scenarios {
     use super::*;
 
     /// Every data file becomes a JSON document, and `Scripts` becomes Ruby.
-    #[allow(
-        clippy::case_sensitive_file_extension_comparisons,
-        reason = "These names use the canonical case-sensitive format extensions."
-    )]
+    #[allow(clippy::case_sensitive_file_extension_comparisons)]
     pub fn generate_covers_the_project(fixture: Fixture, tag: &str) {
         let workspace = workspace(tag);
         let json = workspace.join("json");
@@ -127,10 +119,7 @@ mod scenarios {
     /// 1.8 - wrote them plain, so a faithful reload of an XP or VX file does
     /// not reproduce the original bytes. Regenerating the JSON is what says
     /// whether anything was actually lost.
-    #[allow(
-        clippy::case_sensitive_file_extension_comparisons,
-        reason = "These names use the canonical case-sensitive format extensions."
-    )]
+    #[allow(clippy::case_sensitive_file_extension_comparisons)]
     pub fn round_trip_is_lossless(fixture: Fixture, tag: &str) {
         let workspace = workspace(tag);
         let json = workspace.join("json");
@@ -265,6 +254,24 @@ fn write_refuses_what_it_cannot_write() {
         Err(Error::UnsupportedEngine(_))
     ));
     assert!(!output.exists());
+    let wolf_output = workspace("write-refuses-wolf").join("out");
+    assert!(matches!(
+        write(nowhere, &wolf_output, EngineType::Wolf, None),
+        Err(Error::UnsupportedEngine("Wolf RPG"))
+    ));
+    assert!(!wolf_output.exists());
+    let missing_gen_output = workspace("generate-missing-source").join("out");
+    assert!(matches!(
+        generate(nowhere, &missing_gen_output, false, None),
+        Err(Error::Io(_, _))
+    ));
+    assert!(!missing_gen_output.exists());
+    let missing_write_output = workspace("write-missing-source").join("out");
+    assert!(matches!(
+        write(nowhere, &missing_write_output, EngineType::XP, None),
+        Err(Error::Io(_, _))
+    ));
+    assert!(!missing_write_output.exists());
     assert!(matches!(
         write(nowhere, nowhere, EngineType::XP, Some(encoding_rs::UTF_16LE)),
         Err(Error::UnsupportedWriteEncoding { .. })
@@ -358,7 +365,7 @@ fn scripts_rb_with_crlf_strips_delimiter_cr_on_write() {
 }
 
 mod bom {
-    //! A JSON file with a byte order mark, as MZ writes them, is read, and written back with it.
+    // A JSON file with a byte order mark, as MZ writes them, is read, and written back with it.
 
     use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
 
@@ -395,25 +402,18 @@ mod bom {
 }
 
 mod dirs {
-    //! The edges of `json`'s directory walkers and per-file entry points that the engine round trips don't reach:
-    //! saves, malformed script headers, RM2K overwrite rules and RM2K projects with no database JSON.
+    // The edges of `json`'s directory walkers and per-file entry points that the engine round trips don't reach:
+    // saves, malformed script headers, RM2K overwrite rules and RM2K projects with no database JSON.
 
+    use super::workspace;
     use rvpacker_txt_rs_lib::{
         EngineType, Error,
         json::{generate, generate_file, generate_rm2k, generate_rm2k_save_file, write, write_file, write_rm2k},
     };
     use std::{
-        fs::{copy, create_dir_all, read, read_to_string, remove_dir_all, write as write_to},
+        fs::{copy, create_dir_all, read, read_to_string, write as write_to},
         path::{Path, PathBuf},
     };
-
-    fn workspace(tag: &str) -> PathBuf {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/json_dirs").join(tag);
-
-        let _ = remove_dir_all(&path);
-        create_dir_all(&path).expect("could not create the workspace");
-        path
-    }
 
     fn rm2k_source() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/RM2K")
@@ -661,97 +661,111 @@ mod dirs {
         write(&mixed, &out_dir, EngineType::VXAce, None).expect("write failed");
         assert!(!out_dir.join("notes.rvdata2").exists());
     }
+
+    #[test]
+    fn write_rm2k_skips_database_directory_and_matches_lowercase_names() {
+        let dir = workspace("rm2k-dir-and-case");
+        let source = rm2k_project(&dir, true);
+        let json = dir.join("json");
+        let out_dir_case = dir.join("out-dir");
+        let out_lower = dir.join("out-lower");
+
+        // Subdirectory named `RPG_RT.ldb.json` is skipped instead of failing with I/O error.
+        let fake = dir.join("fake");
+        create_dir_all(fake.join("RPG_RT.ldb.json")).unwrap();
+        write_rm2k(&fake, &out_dir_case).expect("subdirectory must be skipped");
+        assert!(!out_dir_case.join("RPG_RT.ldb").exists());
+
+        // Lowercase JSON names are discovered by `write_rm2k`.
+        generate_rm2k(&source, &json, false).unwrap();
+        let lower = dir.join("lower");
+        create_dir_all(&lower).unwrap();
+        copy(json.join("RPG_RT.ldb.json"), lower.join("rpg_rt.ldb.json")).unwrap();
+        copy(json.join("RPG_RT.lmt.json"), lower.join("rpg_rt.lmt.json")).unwrap();
+        write_rm2k(&lower, &out_lower).unwrap();
+        assert!(out_lower.join("RPG_RT.ldb").is_file());
+        assert!(out_lower.join("RPG_RT.lmt").is_file());
+    }
 }
 
-mod text {
-    //! The hand-written JSON reader and writer behind MV/MZ files: malformed input is an error, never a panic, and every
-    //! escape survives a read and a write.
+#[test]
+fn deeply_nested_data_survives_a_json_round_trip() {
+    // 255 nested arrays, the most `marshal-rs` loads.
+    let mut stream = vec![4, 8];
+    stream.extend(b"[\x06".repeat(255));
+    stream.push(b'0');
 
-    use rvpacker_txt_rs_lib::{BaseFlags, EngineType, Error, Mode, ProcessedData, core::Base};
-
-    fn items(description: &str) -> String {
-        format!(r#"[null,{{"id":1,"name":"","description":"{description}"}}]"#)
+    // A save holds several streams, and is parsed by its own branch.
+    for (name, data) in [("Actors.rxdata", stream.clone()), ("Save01.rvdata2", stream.repeat(2))] {
+        let json = generate_file(&data, name, None).unwrap();
+        assert_eq!(rvpacker_txt_rs_lib::json::write_file(&json).unwrap(), data, "{name}");
     }
+}
 
-    fn text(data: &ProcessedData) -> String {
-        String::from_utf8(AsRef::<[u8]>::as_ref(data).to_vec()).unwrap()
+#[test]
+fn write_scripts_rejects_text_before_header_and_malformed_headers() {
+    for (tag, contents) in [
+        ("stray-text", "stray text\n"),
+        ("no-sep", "<!>SCRIPT 1 Main\nputs 1\n"),
+        ("missing-name", "<!>SCRIPT<#>not_a_number\nputs 1\n"),
+    ] {
+        let root = workspace(&format!("bad-scripts-{tag}"));
+        let input = root.join("json");
+        let output = root.join("data");
+        create_dir_all(&input).unwrap();
+        write_file_to(input.join("Scripts.rb"), contents).unwrap();
+        let err = write(&input, &output, EngineType::XP, None).unwrap_err();
+        assert!(matches!(err.innermost(), Error::InvalidScripts(_)), "{tag}: {err:?}");
     }
+}
 
-    fn read(game: &str) -> Result<String, rvpacker_txt_rs_lib::Error> {
-        let mut base = Base::new(Mode::read(), EngineType::MVMZ);
-        base.flags = BaseFlags::empty();
+#[test]
+fn write_rm2k_error_reports_actual_input_filename() {
+    let root = workspace("rm2k-error-filename");
+    let input = root.join("json");
+    let output = root.join("data");
+    create_dir_all(&input).unwrap();
+    write_file_to(input.join("MAP0001.LMU.json"), "{invalid json").unwrap();
+    let err = rvpacker_txt_rs_lib::json::write_rm2k(&input, &output).unwrap_err();
+    assert!(
+        matches!(err, Error::InFile { ref file, .. } if file == "MAP0001.LMU.json"),
+        "{err:?}"
+    );
+}
 
-        Ok(text(&base.process_other("Items.json", game.as_bytes(), None)?.unwrap()))
-    }
+#[test]
+fn generate_file_matches_scripts_and_save_by_basename() {
+    use rvpacker_txt_rs_lib::{core::Base, types::Scripts};
 
-    fn write(game: &str, translation: &str) -> String {
-        let mut base = Base::new(Mode::Write, EngineType::MVMZ);
+    let scripts = Scripts::new(vec![1], vec!["puts 'hi'\n".to_owned()], vec!["Main".to_owned()]);
+    let bytes = marshal_rs::dump(&Base::encode_scripts(&scripts));
+    let ruby = generate_file(&bytes, "Data/Scripts.rvdata2", None).unwrap();
+    assert!(ruby.starts_with("<!>SCRIPT<#>1<#>Main\n"), "{ruby:?}");
 
-        text(
-            &base
-                .process_other(
-                    "Items.json",
-                    game.as_bytes(),
-                    Some(&format!("<!>ID<#>1\n{translation}")),
-                )
-                .unwrap()
-                .unwrap(),
-        )
-    }
+    let mut save_stream = vec![4, 8];
+    save_stream.extend(b"[\x060");
+    let double_save = save_stream.repeat(2);
+    let save_json = generate_file(&double_save, "Saves/Save01.rvdata2", None).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&save_json).unwrap();
+    assert_eq!(parsed.as_array().map(Vec::len), Some(2));
+}
 
-    #[test]
-    fn malformed_json_is_an_error() {
-        for bad in [
-            // Numbers.
-            r#"[null,{"id":-}]"#,
-            r#"[null,{"id":1.}]"#,
-            r#"[null,{"id":1e}]"#,
-            r#"[null,{"id":1e+}]"#,
-            // Strings and escapes.
-            r#"[null,{"description":"\u12G4"}]"#,
-            r#"[null,{"description":"\u12"}]"#,
-            r#"[null,{"description":"\q"}]"#,
-            r#"[null,{"description":"\ud83d x"}]"#,
-            r#"[null,{"description":"\ud83dA"}]"#,
-            "[null,{\"description\":\"a\u{1}b\"}]",
-            "[null,{\"description\":\"a\nb\"}]",
-            r#"[null,{"description":"unterminated}]"#,
-            // Structure.
-            r#"[null,{"id":1 "name":""}]"#,
-            r#"[null,{"id":1"#,
-            "",
-        ] {
-            assert!(
-                matches!(read(bad), Err(Error::JsonParse(_))),
-                "{bad:?} was not a parse error"
-            );
-        }
-    }
+#[test]
+fn scripts_round_trip_preserves_trailing_lone_cr() {
+    use rvpacker_txt_rs_lib::{core::Base, types::Scripts};
 
-    #[test]
-    fn invalid_utf8_is_an_error() {
-        let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+    let scripts = Scripts::new(vec![1], vec!["puts 1\r".to_owned()], vec!["Main".to_owned()]);
+    let raw = marshal_rs::dump(&Base::encode_scripts(&scripts));
+    let generated = generate_file(&raw, "Scripts.rvdata2", None).unwrap();
 
-        assert!(matches!(
-            base.process_other("Items.json", b"[null,{\"description\":\"\xff\"}]", None),
-            Err(Error::JsonParse(_))
-        ));
-    }
+    let dir = workspace("script-trailing-cr");
+    let (in_dir, out_dir) = (dir.join("in"), dir.join("out"));
+    create_dir_all(&in_dir).unwrap();
+    write_file_to(in_dir.join("Scripts.rb"), &generated).unwrap();
 
-    #[test]
-    fn escapes_are_decoded_on_read() {
-        let output = read(&items(r"a\b\f\/\u00e9\ud83d\ude00")).unwrap();
-
-        assert!(output.contains("a\u{8}\u{c}/é😀"), "{output:?}");
-    }
-
-    #[test]
-    fn text_is_escaped_again_on_write() {
-        let written = write(&items("Old"), "Old<#>q\"b\\t\tc\u{8}\u{c}\u{1}é");
-
-        assert!(
-            written.contains(r#""description":"q\"b\\t\tc\b\f\u0001é""#),
-            "{written}"
-        );
-    }
+    write(&in_dir, &out_dir, EngineType::VXAce, None).unwrap();
+    let rewritten = read(out_dir.join("Scripts.rvdata2")).unwrap();
+    let arena = marshal_rs::load(&rewritten).unwrap().into_owned();
+    let decoded = Base::decode_scripts(&arena, arena.root(), None).unwrap();
+    assert_eq!(decoded.contents[0], "puts 1\r");
 }

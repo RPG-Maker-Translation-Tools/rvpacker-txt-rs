@@ -1,10 +1,3 @@
-//! Round trip over real Wolf RPG Editor games. Skipped unless `WOLF_TEST_GAMES` lists game folders, `;`-separated:
-//!
-//! `WOLF_TEST_GAMES="F:/games/a;F:/games/b" cargo test --release --test wolf_real_games -- --nocapture`
-//!
-//! For each game: read; write every source back as its own translation, which has to reproduce the files byte for byte;
-//! write every source with a mark appended, and read the result, which has to give the marked sources.
-
 use fenriir::game::{DataFiles, Game};
 use rvpacker_txt_rs_lib::{EngineType, Mode, Processor};
 use std::{

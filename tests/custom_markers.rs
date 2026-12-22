@@ -1,6 +1,3 @@
-//! Separators and markers chosen by the caller. A single test in its own binary:
-//! the markers live in process-global configuration, so concurrent tests here would race.
-
 use rvpacker_txt_rs_lib::{
     DuplicateMode, EngineType, Mode,
     core::{Base, parse_ignore},

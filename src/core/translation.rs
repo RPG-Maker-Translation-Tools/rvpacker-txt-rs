@@ -1,3 +1,22 @@
+//! Parse translation files and apply them on write.
+//!
+//! Its work shows through the `process_*` methods of [`Base`](crate::core::Base):
+//!
+//! ```
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, core::Base};
+//!
+//! let items = br#"[null,{"id":1,"name":"Potion","description":"",  "note":""}]"#;
+//! let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+//! let rows = base.process_other("Items.json", items, None)?.expect("one item");
+//! let translation = std::str::from_utf8(rows.as_ref()).unwrap().replace("Potion<#>", "Potion<#>Elixir");
+//!
+//! base.mode = Mode::Write;
+//! let file = base.process_other("Items.json", items, Some(&translation))?.expect("rebuilt file");
+//! let file = std::str::from_utf8(file.as_ref()).unwrap();
+//! assert!(file.contains("Elixir"));
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+
 use super::{
     Base, CustomReplace, DISPLAY_NAME_POS, LineSplitter, RM2K_GAME_TITLE_ID, SYSTEM_GAME_TITLE_ID, TranslationLine,
     push_entries, push_metadata,
@@ -11,8 +30,8 @@ use crate::{
     constants::{AT_POSITION_MSG, COULD_NOT_SPLIT_LINE_MSG, IN_FILE_MSG},
     get_line_separator,
     types::{
-        DuplicateMode, Error, FastBuildHasher, HashMap, HashSet, IndexMapExt, Lines, RPGMFileType, TranslationEntry,
-        TranslationMap, is_marker_line,
+        DuplicateMode, Error, FastBuildHasher, HashMap, HashSet, Lines, RPGMFileType, TranslationEntry, TranslationMap,
+        is_marker_line,
     },
 };
 use crate::{
@@ -27,6 +46,7 @@ use std::{
     borrow::Cow,
     mem::{replace, take, transmute},
     ops::{ControlFlow, Range},
+    sync::Arc,
 };
 
 type DedupLeftoverKeys = HashMap<u32, Vec<Cow<'static, str>>>;
@@ -101,9 +121,43 @@ pub(super) fn map_source_key(source: Cow<'_, str>) -> Cow<'_, str> {
     }
 }
 
+fn unescape_map_source_key(key: &str) -> &str {
+    key.strip_prefix("\0\0").map_or(key, |_| &key[1..])
+}
+
+fn legacy_dedup_key(source: &str, lines: &Lines, accumulated_map: &DedupAccumulatedMap) -> Option<String> {
+    if accumulated_map.contains_key(source) {
+        return None;
+    }
+    let old = without_blank_lines(source)?;
+    (!lines.contains(old.as_str()) && accumulated_map.contains_key(old.as_str())).then_some(old)
+}
+
 fn scoped_source(key: &str) -> Option<(u32, &str)> {
     let (id, source) = key.strip_prefix('\0')?.split_once('\0')?;
     Some((id.parse().ok()?, source))
+}
+
+fn unscope_key<'a>(
+    key: &'a str,
+    headers: Option<&HashMap<u32, Vec<String>>>,
+    event_scopes: bool,
+) -> (Option<u32>, &'a str) {
+    headers
+        .and_then(|headers| scoped_source(key).filter(|(id, _)| headers.contains_key(id)))
+        .map_or_else(
+            || {
+                (
+                    None,
+                    if event_scopes {
+                        unescape_map_source_key(key)
+                    } else {
+                        key
+                    },
+                )
+            },
+            |(id, source)| (Some(id), source),
+        )
 }
 
 fn push_scoped_entry(
@@ -112,10 +166,9 @@ fn push_scoped_entry(
     entry: &TranslationEntry,
     current_event: &mut Option<u32>,
     headers: Option<&HashMap<u32, Vec<String>>>,
+    event_scopes: bool,
 ) {
-    let (id, source) = headers
-        .and_then(|headers| scoped_source(key).filter(|(id, _)| headers.contains_key(id)))
-        .map_or((None, key), |(id, source)| (Some(id), source));
+    let (id, source) = unscope_key(key, headers, event_scopes);
     if id != *current_event {
         if let Some(lines) = id.and_then(|id| headers?.get(&id)) {
             for line in lines {
@@ -234,7 +287,7 @@ impl Base {
         };
 
         // Notepad saves a UTF-8 byte order mark. Left in, it hides the first section's id line from the parser below.
-        let translation = translation.strip_prefix('\u{feff}').unwrap_or(translation);
+        let translation = crate::strip_bom(translation);
 
         self.translation.initialized = true;
 
@@ -244,13 +297,15 @@ impl Base {
         //
         // SAFETY: `buf` is transmuted to `'static` so it can be stored alongside the
         // `TranslationMap`s that borrow from it, but it never actually outlives the
-        // `Box<str>` it points into: `self.translation.buffer` is replaced only by
-        // `Translation::reset`, which unconditionally clears `maps`/`write_lookup`
-        // (every possible borrower, including `Output::accumulated`'s entries, which
-        // are only ever populated from `self.translation.maps`) in the same call,
-        // before the next `initialize_translation` installs a new buffer. So no
-        // borrow derived from `buf` is ever observed after its buffer is gone.
-        self.translation.buffer = Some(translation.into());
+        // `Arc<str>` it points into: `Arc<str>` avoids `Unique` retags if `Base` is
+        // moved while a translation is active, and `self.translation.buffer` is
+        // replaced only by `Translation::reset`, which unconditionally clears
+        // `maps`/`write_lookup` (every possible borrower, including
+        // `Output::accumulated`'s entries, which are only ever populated from
+        // `self.translation.maps`) in the same call, before the next
+        // `initialize_translation` installs a new buffer. So no borrow derived from
+        // `buf` is ever observed after its buffer is gone.
+        self.translation.buffer = Some(Arc::from(translation));
         let buf: &str = self.translation.buffer.as_deref().unwrap();
         let translation: &'static str = unsafe { transmute::<&str, &'static str>(buf) };
 
@@ -355,8 +410,8 @@ impl Base {
 
         // Rows read without events would never match the file's per-event rows: every line would be added again,
         // untranslated, and its translation moved to the leftovers.
-        self.map_events |=
-            self.mode.is_append() && self.file_type.is_any_map() && !self.translation.event_headers.is_empty();
+        self.auto_map_events =
+            self.mode.is_append() && self.file_type.is_rpgm_map() && !self.translation.event_headers.is_empty();
 
         self.build_write_lookup();
 
@@ -380,7 +435,7 @@ impl Base {
         let mut first = None;
         let mut current_event = None;
         let mut event_headers: HashMap<u32, Vec<String>> = HashMap::default();
-        let event_scopes = self.file_type.is_any_map() && self.duplicate_mode.is_allow();
+        let event_scopes = self.event_scopes();
 
         for (offset, line) in text.lines().enumerate() {
             let i = first_line + offset;
@@ -389,7 +444,7 @@ impl Base {
                 if event_scopes && is_marker_line(line, get_event_id_comment()) {
                     current_event = event_id(line);
                 }
-                let event_header = self.file_type.is_any_map()
+                let event_header = self.file_type.is_rpgm_map()
                     && [
                         get_event_id_comment(),
                         get_event_name_comment(),
@@ -398,17 +453,22 @@ impl Base {
                     .into_iter()
                     .any(|c| is_marker_line(line, c));
 
-                // A purge cannot generate them again, so one that scopes no events keeps them as ordinary comments.
-                if event_header && (event_scopes || !self.mode.is_purge()) {
+                // Neither a purge nor a deduplicated append without `map_events` can generate them again, so keep them
+                // as ordinary comments in those cases.
+                if event_header
+                    && (event_scopes || self.mode.is_write() || (self.mode.is_append() && self.effective_map_events()))
+                {
                     if let Some(id) = current_event {
                         // One line of each kind, or a block repeated by leftovers would pile up on every append. The
                         // first one wins, as the game's current header comes before the leftovers.
                         let headers = event_headers.entry(id).or_default();
-                        let kind = line.split(get_line_separator()).next();
+                        let prefix = get_comment_prefix();
+                        let sep = get_line_separator();
+                        let kind = line.strip_prefix(prefix).unwrap_or(line).split(sep).next();
 
                         if !headers
                             .iter()
-                            .any(|header| header.split(get_line_separator()).next() == kind)
+                            .any(|header| header.strip_prefix(prefix).unwrap_or(header).split(sep).next() == kind)
                         {
                             headers.push(line.to_owned());
                         }
@@ -480,7 +540,7 @@ impl Base {
 
             let source = match current_event {
                 Some(id) => Cow::Owned(event_key(id, &source)),
-                None if event_scopes && self.mode.is_write() => map_source_key(source),
+                None if event_scopes => map_source_key(source),
                 None => source,
             };
             let entry = TranslationEntry {
@@ -550,7 +610,7 @@ impl Base {
 
         let total: usize = self.translation.maps.values().map(TranslationMap::len).sum();
 
-        self.translation.write_lookup = TranslationMap::with_capacity(total);
+        self.translation.write_lookup = TranslationMap::with_capacity_and_hasher(total, FastBuildHasher::default());
 
         for map in self.translation.maps.values_mut() {
             // `or_insert` keeps the first occurrence. A write only parses translated lines, so that is the first
@@ -613,7 +673,7 @@ impl Base {
                 // through an earlier section, so the entry is processed. Its caller decides whether it's written.
                 let shares_lines = !self.duplicate_mode.is_allow() && !self.file_type.is_misc();
 
-                if self.mode.is_write() && !self.file_type.is_any_map() && !shares_lines {
+                if self.mode.is_write() && !self.file_type.is_rpgm_map() && !shares_lines {
                     return ControlFlow::Break(());
                 }
 
@@ -712,12 +772,15 @@ impl Base {
             .sum()
     }
 
-    fn is_skipped_section(&self, id: u32) -> bool {
+    const fn event_scopes(&self) -> bool {
+        self.file_type.is_rpgm_map() && self.duplicate_mode.is_allow()
+    }
+
+    pub(super) fn is_skipped_section(&self, id: u32) -> bool {
         self.skip_events
             .get(&self.file_type)
             .is_some_and(|ids| ids.contains(&id))
-            || ((self.file_type.is_any_map() || matches!(self.file_type, RPGMFileType::WolfMap))
-                && self.skip_maps.contains(&id))
+            || (self.file_type.is_any_map() && self.skip_maps.contains(&id))
     }
 
     fn push_skipped_section(
@@ -736,6 +799,7 @@ impl Base {
             &self.translation.top_level_comments.remove(&id).unwrap_or_default(),
         );
 
+        let event_scopes = self.event_scopes();
         for (source, translation) in map {
             push_scoped_entry(
                 output,
@@ -743,6 +807,7 @@ impl Base {
                 translation,
                 written_event,
                 self.translation.event_headers.get(&id),
+                event_scopes,
             );
         }
 
@@ -798,7 +863,7 @@ impl Base {
 
         let mut output = Vec::with_capacity(Self::estimate_output_size(&self.output.accumulated, &self.output.lines));
         let mut accumulated = take(&mut self.output.accumulated);
-        let mut carry_id = u32::MAX;
+        let mut carry_id = None;
         let mut written_event = None;
 
         for i in 0..accumulated.len() {
@@ -810,8 +875,8 @@ impl Base {
                 ..
             } = current;
 
-            if *id != carry_id {
-                carry_id = *id;
+            if Some(*id) != carry_id {
+                carry_id = Some(*id);
                 written_event = None;
             }
 
@@ -866,6 +931,7 @@ impl Base {
                         &translation,
                         &mut written_event,
                         self.translation.event_headers.get(id),
+                        self.event_scopes(),
                     );
                     continue;
                 }
@@ -906,15 +972,11 @@ impl Base {
             return;
         }
 
-        let scoped = self
-            .translation
-            .event_headers
-            .get(&id)
-            .and_then(|headers| scoped_source(&source).filter(|(id, _)| headers.contains_key(id)));
-        let moved = if let Some((_, unscoped)) = scoped {
-            unscoped.to_owned()
-        } else {
+        let (_, unscoped) = unscope_key(&source, self.translation.event_headers.get(&id), self.event_scopes());
+        let moved = if unscoped.len() == source.len() {
             source.into_owned()
+        } else {
+            unscoped.to_owned()
         };
 
         if !moved.is_empty() {
@@ -952,7 +1014,8 @@ impl Base {
                 .take_while(|next| next.id == id)
                 .any(|next| block_has_written_lines(&next.lines, lines, skipped));
 
-        let should_push_map = self.file_type.is_any_map() && self.map_events && (same_id_has_lines || has_display_name);
+        let should_push_map =
+            self.file_type.is_rpgm_map() && self.effective_map_events() && (same_id_has_lines || has_display_name);
 
         let should_push_other =
             block_has_written_lines(flushed, lines, skipped) || has_display_name || keeps_user_data || has_leftovers;
@@ -1043,6 +1106,7 @@ impl Base {
             carried.sort_by_cached_key(|key, _| scoped_source(key).map(|(event, _)| event));
         }
 
+        let event_scopes = self.event_scopes();
         for (source, translation) in carried.drain(..) {
             push_scoped_entry(
                 output,
@@ -1050,6 +1114,7 @@ impl Base {
                 &translation,
                 written_event,
                 self.translation.event_headers.get(&id),
+                event_scopes,
             );
         }
     }
@@ -1058,12 +1123,14 @@ impl Base {
         output: &mut Vec<u8>,
         (flushed, lines): (&FlushedLines, &Lines),
         current_event: Option<u32>,
-        append: bool,
+        (append, event_scopes): (bool, bool),
         (carried, used): (&TranslationMap, &mut [bool]),
+        map_lines: Option<&HashSet<String>>,
         mut dedup: Option<(&HashSet<Cow<'static, str>>, &mut DedupAccumulatedMap)>,
     ) {
         let empty = TranslationEntry::default();
         let mut key_buf = String::new();
+        let mut flushed_set: Option<HashSet<&str>> = None;
 
         for line_index in 0..flushed.len() {
             let mut source = flushed.get(lines, line_index);
@@ -1085,10 +1152,7 @@ impl Base {
 
                 // A dialogue translated before blank lines were kept keeps the row it has: a new one would leave it
                 // behind, to be dropped with `SkipObsolete`.
-                if !accumulated_map.contains_key(source)
-                    && let Some(old) = without_blank_lines(source)
-                    && accumulated_map.contains_key(old.as_str())
-                {
+                if let Some(old) = legacy_dedup_key(source, lines, accumulated_map) {
                     legacy = old;
                     source = &legacy;
                 }
@@ -1100,23 +1164,39 @@ impl Base {
                     current_event
                         .and_then(|id| {
                             event_key_into(&mut key_buf, id, text);
-                            carried.get_index_of(key_buf.as_str())
+                            carried.get_index_of(key_buf.as_str()).map(|index| (index, true))
                         })
-                        .or_else(|| carried.get_index_of(text))
+                        .or_else(|| {
+                            let key = if event_scopes {
+                                map_source_key(Cow::Borrowed(text))
+                            } else {
+                                Cow::Borrowed(text)
+                            };
+                            carried.get_index_of(key.as_ref()).map(|index| (index, false))
+                        })
                 };
                 let mut found = find(source);
 
                 // A dialogue translated before blank lines were kept keeps the row it has, as above.
+                // When an unscoped map-level row matches with event scoping enabled, check every event block of the
+                // map so one event cannot steal another event's active row.
                 if found.is_none()
                     && let Some(old) = without_blank_lines(source)
-                    && let Some(index) = find(&old)
+                    && let Some((index, scoped)) = find(&old)
+                    && !if !scoped && let Some(all_lines) = map_lines {
+                        all_lines.contains(old.as_str())
+                    } else {
+                        flushed_set
+                            .get_or_insert_with(|| (0..flushed.len()).map(|i| flushed.get(lines, i)).collect())
+                            .contains(old.as_str())
+                    }
                 {
                     legacy = old;
                     source = &legacy;
-                    found = Some(index);
+                    found = Some((index, scoped));
                 }
 
-                found.map_or(&empty, |index| {
+                found.map_or(&empty, |(index, _)| {
                     used[index] = true;
                     &carried[index]
                 })
@@ -1135,10 +1215,7 @@ impl Base {
         let mut legacy_claimed = HashSet::default();
         if !allow_dup && self.mode.is_append() && !self.flags.contains(BaseFlags::SkipObsolete) {
             for line in lines {
-                if !accumulated_map.contains_key(line.as_str())
-                    && let Some(old) = without_blank_lines(line)
-                    && accumulated_map.contains_key(old.as_str())
-                {
+                if let Some(old) = legacy_dedup_key(line, lines, accumulated_map) {
                     legacy_claimed.insert(old);
                 }
             }
@@ -1146,6 +1223,18 @@ impl Base {
         legacy_claimed
     }
 
+    pub(crate) fn purge_translation(
+        &mut self,
+        file_type: RPGMFileType,
+        translation: &str,
+    ) -> Result<ProcessedData, Error> {
+        self.reset();
+        self.file_type = file_type;
+        self.initialize_translation(Some(translation))?;
+        Ok(self.finish_purge())
+    }
+
+    #[allow(clippy::too_many_lines)]
     pub(super) fn finish_translation(&mut self) -> ProcessedData {
         if self.mode.is_purge() {
             return self.finish_purge();
@@ -1165,7 +1254,7 @@ impl Base {
         let lines = take(&mut self.output.lines);
         let legacy_claimed = self.collect_legacy_claimed(&lines, &accumulated_map, allow_dup);
 
-        let mut prev_id = u32::MAX;
+        let mut prev_id = None;
 
         // A map with events is flushed once per event, so only the first of an
         // id's blocks carries the translations parsed for that id. They are
@@ -1176,9 +1265,10 @@ impl Base {
         // Which carried entries a line took. They stay in place, so the leftovers keep their file order, and legacy
         // map-wide entries can still supply multiple events.
         let mut used: Vec<bool> = Vec::new();
-        let mut carry_id = u32::MAX;
+        let mut carry_id = None;
         let mut current_event = None;
         let mut written_event = None;
+        let mut map_lines: Option<HashSet<String>> = None;
 
         for i in 0..accumulated.len() {
             // Splitting gives the current entry mutably and the lookahead
@@ -1192,12 +1282,28 @@ impl Base {
                 &mut current.event_header,
             );
 
-            if id != carry_id {
+            if Some(id) != carry_id {
                 carried.clear();
                 used.clear();
-                carry_id = id;
+                carry_id = Some(id);
                 current_event = None;
                 written_event = None;
+                map_lines = (self.mode.is_append()
+                    && allow_dup
+                    && self.event_scopes()
+                    && rest.first().is_some_and(|next| next.id == id))
+                .then(|| {
+                    let mut set = HashSet::default();
+                    for idx in 0..flushed.len() {
+                        set.insert(flushed.get(&lines, idx).to_owned());
+                    }
+                    for next in rest.iter().take_while(|next| next.id == id) {
+                        for idx in 0..next.lines.len() {
+                            set.insert(next.lines.get(&lines, idx).to_owned());
+                        }
+                    }
+                    set
+                });
             }
 
             // Leftovers belong at the end of the id's run, not after each of
@@ -1212,7 +1318,7 @@ impl Base {
                 continue;
             }
 
-            if id != prev_id {
+            if Some(id) != prev_id {
                 let has_leftovers = self.has_section_leftovers(
                     id,
                     map,
@@ -1222,7 +1328,7 @@ impl Base {
                 );
                 let skipped = (!allow_dup && self.mode.is_append()).then_some((&skipped_sources, &accumulated_map));
                 self.maybe_push_section_header(&mut output, (id, meta, flushed), rest, &lines, skipped, has_leftovers);
-                prev_id = id;
+                prev_id = Some(id);
             }
 
             if let Some(header) = event_header.take() {
@@ -1245,8 +1351,9 @@ impl Base {
                 &mut output,
                 (flushed, &lines),
                 current_event,
-                self.mode.is_append(),
+                (self.mode.is_append(), self.event_scopes()),
                 (&carried, &mut used),
+                map_lines.as_ref(),
                 (!allow_dup).then_some((&skipped_sources, &mut accumulated_map)),
             );
 
@@ -1281,7 +1388,7 @@ impl Base {
     /// that name, and so on - so an entry inserted into the game doesn't shift the translations after it. An entry
     /// with no such section gets a new id past all the others, except an unnamed one, which takes the nameless section
     /// at its position. Without a translation that is the position, from 1.
-    pub(super) fn ids_by_name<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Vec<u32> {
+    pub(super) fn ids_by_name<'a>(&self, entries: impl IntoIterator<Item = (&'a str, bool)>) -> Vec<u32> {
         let translation = &self.translation;
 
         let mut known: Vec<(u32, &str)> = translation
@@ -1312,19 +1419,29 @@ impl Base {
             .max()
             .unwrap_or(0);
 
-        names
+        entries
             .into_iter()
             .enumerate()
-            .map(|(index, name)| {
+            .map(|(index, (name, active))| {
+                if !active {
+                    last += 1;
+                    return last;
+                }
+
                 // Compared in the form `update_metadata` records them.
                 let name = name.normalize();
+                let position = (index + 1) as u32;
 
-                if let Some(id) = by_name.get_mut(name.as_ref()).and_then(Vec::pop) {
-                    return id;
+                if let Some(ids) = by_name.get_mut(name.as_ref()) {
+                    if let Some(pos) = ids.iter().position(|&id| id == position) {
+                        return ids.remove(pos);
+                    }
+                    if let Some(id) = ids.pop() {
+                        return id;
+                    }
                 }
 
                 // An unnamed entry has no name to match, so it takes the nameless section at its position.
-                let position = (index + 1) as u32;
                 if name.is_empty()
                     && translation.maps.contains_key(&position)
                     && translation
@@ -1349,8 +1466,8 @@ impl Base {
         &mut self,
         output: &mut Vec<u8>,
         allow_dup: bool,
-        leftover_keys: &mut HashMap<u32, Vec<Cow<'static, str>>>,
-        accumulated_map: &mut indexmap::IndexMap<Cow<'static, str>, (u32, TranslationEntry), FastBuildHasher>,
+        leftover_keys: &mut DedupLeftoverKeys,
+        accumulated_map: &mut DedupAccumulatedMap,
     ) {
         let translation = &self.translation;
         let mut ids: Vec<u32> = translation
@@ -1416,6 +1533,7 @@ impl Base {
             push_metadata(output, id, &metadata, &top_level);
 
             let mut current_event = None;
+            let event_scopes = self.event_scopes();
             for (source, translation) in &entries {
                 push_scoped_entry(
                     output,
@@ -1423,6 +1541,7 @@ impl Base {
                     translation,
                     &mut current_event,
                     self.translation.event_headers.get(&id),
+                    event_scopes,
                 );
             }
 

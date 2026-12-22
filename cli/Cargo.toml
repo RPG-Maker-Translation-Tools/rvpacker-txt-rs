@@ -23,7 +23,7 @@ clap-verbosity-flag = { version = "3.0.4", default-features = false, features = 
 encoding_rs = "0.8.44"
 mimalloc = { version = "0.1.52", optional = true }
 rpgmad-lib = { version = "8.1.0" }
-rvpacker-lib = { package = "rvpacker-txt-rs-lib", version = "20.0.0", default-features = false, features = [
+rvpacker-lib = { package = "rvpacker-txt-rs-lib", default-features = false, features = [
     "serde-csv",
     "serde-xml",
     "serde-xlsx",
@@ -31,11 +31,11 @@ rvpacker-lib = { package = "rvpacker-txt-rs-lib", version = "20.0.0", default-fe
 ], path = ".." }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-tracing-subscriber = "0.3.23"
+tracing-subscriber = "0.3.24"
 walkdir = "3.1.1"
 
 [dev-dependencies]
-rm2k = { package = "rm2k-lib", version = "2.0.0" }
+rm2k = { package = "rm2k-lib", version = "2.1.0" }
 tempfile = "3.27.0"
 
 [lints]

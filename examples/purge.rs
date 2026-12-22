@@ -1,32 +1,51 @@
-//! `Processor` purge - drops `.txt` entries that have no translation, and
-//! optionally records what got dropped into `.rvpacker-ignore` so a later
-//! read can skip them again (see `BaseFlags::Ignore` in `examples/read.rs`).
-
 use rvpacker_txt_rs_lib::{BaseFlags, DuplicateMode, EngineType, Error, FileFlags, Mode, Processor};
 
 fn main() -> Result<(), Error> {
-    let mut processor = Processor {
-        mode: Mode::Purge,
-        file_flags: FileFlags::all(),
-
-        // Must match the flags/duplicate mode used on the read that produced
-        // these `.txt` files, same as write.
-        flags: BaseFlags::CreateIgnore,
-        duplicate_mode: DuplicateMode::Remove,
-
-        ..Default::default()
+    let mut args = std::env::args_os().skip(1);
+    let (Some(engine), Some(source), Some(translations), encoding, None) =
+        (args.next(), args.next(), args.next(), args.next(), args.next())
+    else {
+        eprintln!("usage: purge <mvmz|rm2k> <source> <translations> [encoding]");
+        std::process::exit(2);
     };
+    let (engine, mut processor) = match engine.to_str() {
+        Some("mvmz") => (
+            EngineType::MVMZ,
+            Processor {
+                mode: Mode::Purge,
+                file_flags: FileFlags::all(),
 
-    processor.process(EngineType::MVMZ, "C:/Game/www/data", "C:/Game/translation", None)?;
+                // `duplicate_mode` and `map_events` must match the read that produced these `.txt`
+                // files, same as write. `BaseFlags::CreateIgnore` is purge-only.
+                flags: BaseFlags::CreateIgnore,
+                duplicate_mode: DuplicateMode::Remove,
+                map_events: true,
 
-    // RM2K purge works the same way, over `database`/`maps` translation files.
-    let mut rm2k_processor = Processor {
-        mode: Mode::Purge,
-        file_flags: FileFlags::Map | FileFlags::other() | FileFlags::Database,
-        flags: BaseFlags::CreateIgnore,
-        ..Default::default()
+                ..Default::default()
+            },
+        ),
+        Some("rm2k") => (
+            EngineType::RM2K,
+            Processor {
+                mode: Mode::Purge,
+                file_flags: FileFlags::Map | FileFlags::other() | FileFlags::Database,
+                flags: BaseFlags::CreateIgnore,
+                ..Default::default()
+            },
+        ),
+        _ => {
+            eprintln!("expected mvmz or rm2k");
+            std::process::exit(2);
+        }
     };
-    rm2k_processor.process(EngineType::RM2K, "C:/Game2000", "C:/Game2000/translation", None)?;
+    if let Some(label) = encoding {
+        let Some(encoding) = encoding_rs::Encoding::for_label(label.as_encoded_bytes()) else {
+            eprintln!("unknown encoding {}", label.display());
+            std::process::exit(2);
+        };
+        processor.read_encoding = Some(encoding);
+    }
+    processor.process(engine, source, translations, None)?;
 
     Ok(())
 }

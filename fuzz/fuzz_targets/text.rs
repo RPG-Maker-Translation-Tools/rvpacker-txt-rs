@@ -1,8 +1,14 @@
 //! The small parsers: INI titles, system titles, ignore files, `LZString` saves and save summaries. The input is the raw
 //! file.
+
 use encoding_rs::SHIFT_JIS;
 use rvpacker_txt_rs_lib::{
-    DuplicateMode, EngineType, get_ini_title, get_ini_title_rm2k, get_system_title, parse_ignore, save,
+    DuplicateMode, EngineType,
+    core::{
+        Glob,
+        text::{CustomReplace, latinize_string, split_translation_line, string_is_only_symbols},
+    },
+    get_ini_title, get_ini_title_rm2k, get_system_title, parse_ignore, save,
 };
 
 fn main() {
@@ -18,6 +24,7 @@ fn titles_and_ignore(input: &[u8]) {
     let _ = get_ini_title_rm2k(input);
 
     if let Ok(text) = std::str::from_utf8(input) {
+        translation_text(text);
         let _ = get_system_title(text);
         for mode in [DuplicateMode::Allow, DuplicateMode::Remove] {
             for read in [false, true] {
@@ -25,6 +32,21 @@ fn titles_and_ignore(input: &[u8]) {
             }
         }
     }
+}
+
+/// The translation-row helpers. The first line of `text` is the glob pattern, the rest is what it is matched against.
+fn translation_text(text: &str) {
+    let _ = split_translation_line(text, true);
+    let _ = split_translation_line(text, false);
+    let _ = latinize_string(text);
+    let _ = string_is_only_symbols(text);
+    // Normalizing leaves no real line break, and what it wrote reads back as the same breaks.
+    let normalized = text.normalize();
+    assert!(!normalized.contains(['\r', '\n']), "normalize left a line break");
+    let _ = normalized.denormalize();
+
+    let (pattern, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let _ = Glob::new(pattern.to_owned()).matches(rest);
 }
 
 fn saves(input: &[u8]) {

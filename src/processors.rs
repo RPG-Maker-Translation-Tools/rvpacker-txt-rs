@@ -1,25 +1,52 @@
+//! Extract and rebuild a game's files on disk with [`Processor`].
+//!
+//! ```no_run
+//! use rvpacker_txt_rs_lib::{EngineType, Mode, Processor};
+//! use std::path::Path;
+//!
+//! let mut project = Processor::new(Mode::read());
+//! let engine = EngineType::MVMZ;
+//! let source = "Game/www/data";
+//! let translations = "Game/translation";
+//!
+//! project.process(engine, source, translations, None)?;
+//!
+//! // After editing the .txt files, rebuild into a separate directory.
+//! project.mode = Mode::Write;
+//! project.process(engine, source, translations, Some(Path::new("Game/output")))?;
+//! # Ok::<(), rvpacker_txt_rs_lib::Error>(())
+//! ```
+//!
+//! For a game update, use `Mode::Read { append: true, force: false }`.
+//! Persist [`Processor::hashes`] between reads to skip unchanged files.
+//! Run only one job per translation directory.
+//!
+//! See [`write_translation_file`] for saving editor changes, [`content_hash`] for
+//! fingerprinting a single file and [`crate::core::Base`] for in-memory processing.
+
 use crate::{
     ProcessedData, RPGMFileType,
     constants::RVPACKER_IGNORE_FILE,
     core::{
-        Base, MapWalk, Rm2kMapWalk, Rm2kTree, Rm2kTreeIndex, WOLF_DATABASES, WolfEncodings, WolfSource, filter_maps,
-        filter_other, filter_rm2k_maps, find_ignoring_case, parse_ignore,
+        Base, Rm2kTree, Rm2kTreeIndex, WOLF_DATABASES, WolfEncodings, WolfSource, filter_maps, filter_other,
+        filter_rm2k_maps, find_ignoring_case, parse_ignore,
     },
     get_comment_prefix, get_line_break, get_line_separator,
-    marshal_compat::{RpgmData, parse_rpgm_file},
+    marshal_compat::parse_rpgm_file,
     types::{BaseFlags, DuplicateMode, EngineType, Error, FileFlags, HashMap, Mode},
 };
 use log::{debug, info, warn};
 use rayon::prelude::*;
 use rm2k::engine::{Engine, SaveOpt};
 use std::{
+    cell::Cell,
     fs::{DirEntry, OpenOptions, create_dir_all, read, read_dir, read_to_string, remove_file, rename},
     io::Write,
     mem::take,
     ops::{ControlFlow, Range},
     path::{Component, Path, PathBuf},
     str::FromStr,
-    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 /// Reads, writes and purges RPG Maker translation files, handling all system calls.
@@ -198,12 +225,14 @@ impl Processor {
         let (source_path, translation_path) = (source_path.as_ref(), translation_path.as_ref());
         // Hashes are recorded as files load, before the run is known to succeed. A caller that persists them after a
         // failed run would make the next append skip files whose text never reached a translation.
-        let hashes = self.hashes.clone();
+        let hashes = self.mode.is_read().then(|| self.hashes.clone());
         let game_title = self.game_title.clone();
         let result = self.process_inner(engine_type, source_path, translation_path, output_path);
 
         if result.is_err() {
-            self.hashes = hashes;
+            if let Some(hashes) = hashes {
+                self.hashes = hashes;
+            }
             self.game_title = game_title;
         }
 
@@ -265,18 +294,12 @@ impl Processor {
             self.update_extraction_context(&base, engine_type, ignore_hash);
         }
 
-        if engine_type == EngineType::RM2K {
-            self.process_rm2k(&mut base, source_path, translation_path, output_path, &ignore_state)?;
-
-            if flags.contains(BaseFlags::CreateIgnore) {
-                ignore_state.finish(&base, &ignore_file_path)?;
+        if matches!(engine_type, EngineType::RM2K | EngineType::Wolf) {
+            if engine_type == EngineType::RM2K {
+                self.process_rm2k(&mut base, source_path, translation_path, output_path, &ignore_state)?;
+            } else {
+                self.process_wolf(&mut base, source_path, translation_path, output_path, &ignore_state)?;
             }
-
-            return Ok(());
-        }
-
-        if engine_type == EngineType::Wolf {
-            self.process_wolf(&mut base, source_path, translation_path, output_path, &ignore_state)?;
 
             if flags.contains(BaseFlags::CreateIgnore) {
                 ignore_state.finish(&base, &ignore_file_path)?;
@@ -299,7 +322,7 @@ impl Processor {
             ignore_state: &ignore_state,
         };
 
-        let entries = if self.file_flags.intersects(FileFlags::Map | FileFlags::other()) {
+        let entries = if !mode.is_purge() && self.file_flags.intersects(FileFlags::Map | FileFlags::other()) {
             dir_entries(source_path)?
         } else {
             Vec::new()
@@ -453,13 +476,25 @@ impl Processor {
             return Ok(());
         }
 
+        if mode.is_purge() {
+            let translation = load_translation(mode, &translation_file_path)?;
+            base.skip_maps = self.skip_maps.iter().copied().collect();
+            base.begin_maps(&[], translation.as_deref())
+                .map_err(|e| e.in_translation("maps.txt"))?;
+            return self.end_map_run(
+                base,
+                (mode, false),
+                &[],
+                &translation_file_path,
+                run.ignore_state,
+                Base::finish_maps,
+            );
+        }
+
         let mapinfos_path = find_ignoring_case(run.source_path, &format!("MapInfos.{}", run.extension));
         let mapinfos = read(&mapinfos_path).map_err(|e| Error::Io(mapinfos_path, e))?;
-        let mode = map_cache_mode(&mut self.hashes, self.duplicate_mode, mode, &mapinfos);
-
         let maps = map_paths(filter_maps(entries.iter(), run.extension))?;
-        let same_count = record_map_count(&mut self.hashes, mode, maps.len());
-        let Some(mode) = shared_map_cache_mode(&mut self.hashes, self.duplicate_mode, mode, &maps, same_count)? else {
+        let Some((mode, same_count)) = self.begin_map_run(mode, &mapinfos, &maps)? else {
             return Ok(());
         };
 
@@ -472,53 +507,90 @@ impl Processor {
                 .in_file(&format!("MapInfos.{}", run.extension))
         })?;
 
+        let data_output_path = &run.data_output_path;
+        let all_skipped = self.run_map_chunks(
+            base,
+            mode,
+            &maps,
+            Base::map_needs_parse,
+            |base, filename, content| {
+                let mut map_data = parse_rpgm_file(content, engine_type)?;
+                let walk = base.walk_map(Base::parse_map_id(filename), &mut map_data);
+                Ok(Some((map_data, walk)))
+            },
+            Base::process_parsed_map,
+            |filename, map_data| {
+                if !mode.is_write() {
+                    return Ok(());
+                }
+
+                let output_path = data_output_path.join(filename);
+                write_data_file(&output_path, map_data.into_bytes())
+            },
+        )?;
+
+        self.end_map_run(
+            base,
+            (mode, same_count && all_skipped),
+            &maps,
+            &translation_file_path,
+            run.ignore_state,
+            Base::finish_maps,
+        )
+    }
+
+    /// Runs the parallel load/walk -> sequential record -> parallel write/drop pipeline shared by MV/VX/Ace and RM2K
+    /// maps. Returns whether every map was skipped.
+    #[allow(clippy::too_many_arguments)]
+    fn run_map_chunks<P: Send, O: Send>(
+        &mut self,
+        base: &mut Base,
+        mode: Mode,
+        maps: &[PathBuf],
+        needs_work: impl Fn(&Base, u32) -> bool,
+        prepare: impl Fn(&Base, &str, &[u8]) -> Result<Option<P>, Error> + Sync,
+        mut process: impl FnMut(&mut Base, u32, &[u8], Option<P>) -> Result<Option<O>, Error>,
+        write_one: impl Fn(String, O) -> Result<(), Error> + Sync,
+    ) -> Result<bool, Error> {
         // Decided up front for every map, from the state before any of them is processed.
-        let needs_parse: Vec<bool> = maps
+        let needs_work: Vec<bool> = maps
             .iter()
             .map(|path| {
                 let filename = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-                base.map_needs_parse(Base::parse_map_id(filename))
+                needs_work(base, Base::parse_map_id(filename))
             })
             .collect();
 
         // The loaders compare against the hashes from before this run, while the sequential stage records
         // the new ones.
-        let old_hashes = self.hashes.clone();
+        let old_hashes = if mode.is_append_default() {
+            self.hashes.clone()
+        } else {
+            HashMap::default()
+        };
         let duplicate_mode = self.duplicate_mode;
+        let pre_msg = mode_pre_msg(mode);
+        let post_msg = mode_post_msg(mode);
 
-        // Reading, parsing and walking a map only borrow `base`, so maps load in parallel. Walking is most of
-        // the work: on read it collects the map's text, on write it patches the map.
-        let load_chunk = |base: &Base, range: Range<usize>| -> Result<Vec<Loaded<(RpgmData, MapWalk)>>, Error> {
+        let load_chunk = |base: &Base, range: Range<usize>| -> Result<Vec<Loaded<P>>, Error> {
             load_map_chunk(
-                &maps,
-                &needs_parse,
+                maps,
+                &needs_work,
                 range,
                 duplicate_mode,
                 mode,
                 &old_hashes,
-                |filename, content| {
-                    let mut map_data = parse_rpgm_file(content, engine_type)?;
-                    let walk = base.walk_map(Base::parse_map_id(filename), &mut map_data);
-                    Ok(Some((map_data, walk)))
-                },
+                |filename, content| prepare(base, filename, content),
             )
         };
 
-        // So is serializing and writing a patched map, and freeing a read one: dropping a big parsed
-        // document costs nearly half as much as parsing it.
-        let finish_chunk = |done: Vec<(String, RpgmData)>| -> Result<(), Error> {
-            done.into_par_iter().try_for_each(|(filename, map_data)| {
-                if !mode.is_write() {
-                    return Ok(());
-                }
-
-                let output_path = run.data_output_path.join(filename);
-                write_data_file(&output_path, map_data.into_bytes())
-            })
+        // Serializing/writing patched maps and dropping big parsed documents run in parallel.
+        let finish_chunk = |done: Vec<(String, O)>| -> Result<(), Error> {
+            done.into_par_iter()
+                .try_for_each(|(filename, out)| write_one(filename, out))
         };
 
-        // Recording what the walks found stays sequential and in map order, which keeps the output
-        // identical.
+        // Recording what the walks found stays sequential and in map order, which keeps the output identical.
         let mut all_skipped = true;
         run_chunked(
             base,
@@ -528,43 +600,73 @@ impl Processor {
                 let filename = map.filename;
                 let id = Base::parse_map_id(&filename);
 
-                debug!("{filename}: {}", run.pre_msg);
+                debug!("{filename}: {pre_msg}");
 
-                let skipped = record_hash(&mut self.hashes, mode, &filename, map.hash).is_break();
+                // Still processed when skipped, so the existing translation is carried into the maps file.
+                let skipped = if mode.is_read() && map.skipped_unused {
+                    true
+                } else {
+                    record_hash(&mut self.hashes, mode, &filename, map.hash).is_break()
+                };
                 all_skipped &= skipped;
 
                 if skipped {
                     base.skip_maps.insert(id);
                 }
 
-                let map_data = base
-                    .process_parsed_map(id, &map.content, map.prepared)
-                    .map_err(|e| e.in_file(&filename))?;
+                let output = process(base, id, &map.content, map.prepared).map_err(|e| e.in_file(&filename))?;
 
                 if skipped {
                     info!("{filename}: Skipped.");
                 } else {
-                    info!("{filename}: {}", run.post_msg);
+                    info!("{filename}: {post_msg}");
                 }
 
-                Ok(map_data.map(|map_data| (filename, map_data)))
+                Ok(output.map(|out| (filename, out)))
             },
             finish_chunk,
         )?;
 
-        if !(mode.is_write() || mode.is_append_default() && same_count && all_skipped) {
-            if mode.is_read() && !self.duplicate_mode.is_remove() {
-                prune_removed_map_hashes(&mut self.hashes, &maps);
-            }
-            let contents = match base.finish_maps() {
-                ProcessedData::TranslationData(t) => t,
-                ProcessedData::RPGMData(_) => unreachable!(),
-            };
+        Ok(all_skipped)
+    }
 
-            save_translation(base, &translation_file_path, contents, run.ignore_state)?;
+    /// The start of a run over a map set: how the maps are read given what the hashes say changed, and whether their
+    /// count is the same as on the last read. [`None`] when no map changed, so nothing needs reading.
+    /// `catalog` is the file listing the maps (`MapInfos`, `RPG_RT.lmt`).
+    fn begin_map_run(&mut self, mode: Mode, catalog: &[u8], maps: &[PathBuf]) -> Result<Option<(Mode, bool)>, Error> {
+        let mode = map_cache_mode(&mut self.hashes, self.duplicate_mode, mode, catalog);
+        let same_count = record_map_count(&mut self.hashes, mode, maps.len());
+
+        Ok(
+            shared_map_cache_mode(&mut self.hashes, self.duplicate_mode, mode, maps, same_count)?
+                .map(|mode| (mode, same_count)),
+        )
+    }
+
+    /// The end of a run over a map set: unless writing, or an append that found every map unchanged (`unchanged`),
+    /// saves the translation file `finish` builds.
+    fn end_map_run(
+        &mut self,
+        base: &mut Base,
+        (mode, unchanged): (Mode, bool),
+        maps: &[PathBuf],
+        translation_file_path: &Path,
+        ignore_state: &IgnoreWriteState,
+        finish: impl FnOnce(&mut Base) -> ProcessedData,
+    ) -> Result<(), Error> {
+        if mode.is_write() || mode.is_append_default() && unchanged {
+            return Ok(());
         }
 
-        Ok(())
+        if mode.is_read() && !self.duplicate_mode.is_remove() {
+            prune_removed_map_hashes(&mut self.hashes, maps);
+        }
+
+        let ProcessedData::TranslationData(contents) = finish(base) else {
+            unreachable!("a map run finishes with translation data")
+        };
+
+        save_translation(base, translation_file_path, contents, ignore_state)
     }
 
     /// Processes the one-file-per-entity data files (`Actors`, `Items`, ...) selected by the file flags.
@@ -576,6 +678,38 @@ impl Processor {
         entries: &[DirEntry],
     ) -> Result<(), Error> {
         let mode = run.mode;
+
+        if mode.is_purge() {
+            for (flag, file_type) in [
+                (FileFlags::Actors, RPGMFileType::Actors),
+                (FileFlags::Armors, RPGMFileType::Armors),
+                (FileFlags::Classes, RPGMFileType::Classes),
+                (FileFlags::CommonEvents, RPGMFileType::Events),
+                (FileFlags::Enemies, RPGMFileType::Enemies),
+                (FileFlags::Items, RPGMFileType::Items),
+                (FileFlags::Skills, RPGMFileType::Skills),
+                (FileFlags::States, RPGMFileType::States),
+                (FileFlags::Troops, RPGMFileType::Troops),
+                (FileFlags::Weapons, RPGMFileType::Weapons),
+            ] {
+                if !self.file_flags.contains(flag) {
+                    continue;
+                }
+                let txt_name = file_type.txt_filename();
+                let translation_file_path = run.translation_path.join(txt_name);
+                if skip_translation_file(mode, &translation_file_path) {
+                    continue;
+                }
+                let translation = load_translation(mode, &translation_file_path)?;
+                let data = base
+                    .purge_translation(file_type, translation.as_deref().unwrap_or_default())
+                    .map_err(|e| e.in_translation(txt_name))?;
+                save_translation(base, &translation_file_path, data, run.ignore_state)?;
+                info!("{txt_name}: {}", run.post_msg);
+            }
+            return Ok(());
+        }
+
         let mut jobs = Vec::new();
 
         for entry in filter_other(entries.iter(), run.extension) {
@@ -608,10 +742,14 @@ impl Processor {
 
             jobs.into_par_iter()
                 .map(|(path, translation_file_path)| {
-                    let translation = load_translation(mode, &translation_file_path)?;
                     let file = Loaded::load(&path, duplicate_mode, mode, hashes, |_, content| {
                         parse_rpgm_file(content, engine_type).map(Some)
                     })?;
+                    let translation = if file.prepared.is_some() {
+                        load_translation(mode, &translation_file_path)?
+                    } else {
+                        None
+                    };
                     Ok((file, translation, translation_file_path))
                 })
                 .collect::<Result<Vec<_>, Error>>()?
@@ -667,12 +805,19 @@ impl Processor {
 
         debug!("{translation_name}: {}", run.pre_msg);
 
-        let translation = load_translation(mode, &translation_file_path)?;
-        let content = read(&source_file_path).map_err(|e| Error::Io(source_file_path, e))?;
+        let content = if mode.is_purge() {
+            Vec::new()
+        } else {
+            let content = read(&source_file_path).map_err(|e| Error::Io(source_file_path, e))?;
 
-        if hash_content(&mut self.hashes, self.duplicate_mode, mode, &content, hash_name).is_break() {
-            return Ok(());
-        }
+            if hash_content(&mut self.hashes, self.duplicate_mode, mode, &content, hash_name).is_break() {
+                return Ok(());
+            }
+
+            content
+        };
+
+        let translation = load_translation(mode, &translation_file_path)?;
 
         let data = process(base, &content, translation.as_deref())
             .map_err(|e| e.in_translation(translation_name).in_file(hash_name))?;
@@ -729,50 +874,54 @@ impl Processor {
                 continue;
             }
 
-            let sources = match file_type {
-                RPGMFileType::WolfMap => {
-                    let mut maps = Vec::new();
-                    // `MapData` is only where the editor puts them by default
-                    collect_wolf_maps(source_path, source_path, &mut maps)?;
-                    // Directory order differs between systems, and a map the game doesn't number goes by its place
-                    maps.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            let sources = if mode.is_purge() {
+                Vec::new()
+            } else {
+                match file_type {
+                    RPGMFileType::WolfMap => {
+                        let mut maps = Vec::new();
+                        // `MapData` is only where the editor puts them by default
+                        collect_wolf_maps(source_path, source_path, &mut maps)?;
+                        // Directory order differs between systems, and a map the game doesn't number goes by its place
+                        maps.sort_unstable_by(|a, b| a.0.cmp(&b.0));
 
-                    // The system database numbers the maps, so it goes along
-                    if !maps.is_empty()
-                        && let Some(dat) = basic_file("SysDatabase.dat")?
-                        && let Some(project) = basic_file("SysDatabase.project")?
-                    {
-                        maps.push(dat);
-                        maps.push(project);
-                    }
-
-                    maps
-                }
-                RPGMFileType::WolfCommonEvents => basic_file("CommonEvent.dat")?.into_iter().collect(),
-                RPGMFileType::WolfDatabase => {
-                    let mut databases = Vec::with_capacity(WOLF_DATABASES.len() * 2);
-
-                    for database in WOLF_DATABASES {
-                        if let Some(dat) = basic_file(&format!("{database}.dat"))?
-                            && let Some(project) = basic_file(&format!("{database}.project"))?
+                        // The system database numbers the maps, so it goes along
+                        if !maps.is_empty()
+                            && let Some(dat) = basic_file("SysDatabase.dat")?
+                            && let Some(project) = basic_file("SysDatabase.project")?
                         {
-                            databases.push(dat);
-                            databases.push(project);
+                            maps.push(dat);
+                            maps.push(project);
                         }
-                    }
 
-                    databases
+                        maps
+                    }
+                    RPGMFileType::WolfCommonEvents => basic_file("CommonEvent.dat")?.into_iter().collect(),
+                    RPGMFileType::WolfDatabase => {
+                        let mut databases = Vec::with_capacity(WOLF_DATABASES.len() * 2);
+
+                        for database in WOLF_DATABASES {
+                            if let Some(dat) = basic_file(&format!("{database}.dat"))?
+                                && let Some(project) = basic_file(&format!("{database}.project"))?
+                            {
+                                databases.push(dat);
+                                databases.push(project);
+                            }
+                        }
+
+                        databases
+                    }
+                    _ => basic_file("Game.dat")?.into_iter().collect(),
                 }
-                _ => basic_file("Game.dat")?.into_iter().collect(),
             };
 
-            if sources.is_empty() {
+            if !mode.is_purge() && sources.is_empty() {
                 warn!("{name}: The game has no files for it. Skipping.");
                 continue;
             }
 
             if mode.is_read() {
-                let mut hashes = Vec::with_capacity(sources.len() * 8);
+                let mut hashes = Vec::with_capacity(sources.len() * 16);
 
                 for (path, content) in &sources {
                     hashes.extend(content_hash(self.duplicate_mode, path.as_bytes()).to_le_bytes());
@@ -829,8 +978,35 @@ impl Processor {
     ) -> Result<(), Error> {
         let mode = base.mode;
 
-        if mode.is_write() {
-            create_dir_all(output_path).map_err(|e| Error::Io(output_path.to_path_buf(), e))?;
+        if mode.is_purge() {
+            base.skip_maps = self.skip_maps.iter().copied().collect();
+
+            for (flag, file_type) in [
+                (FileFlags::Map, RPGMFileType::Rm2kMap),
+                (FileFlags::Actors, RPGMFileType::Rm2kActors),
+                (FileFlags::Skills, RPGMFileType::Rm2kSkills),
+                (FileFlags::Items, RPGMFileType::Rm2kItems),
+                (FileFlags::Enemies, RPGMFileType::Rm2kEnemies),
+                (FileFlags::Troops, RPGMFileType::Rm2kTroops),
+                (FileFlags::Classes, RPGMFileType::Rm2kClasses),
+                (FileFlags::CommonEvents, RPGMFileType::Rm2kCommonEvents),
+                (FileFlags::States, RPGMFileType::Rm2kStates),
+                (FileFlags::Database, RPGMFileType::Rm2kTerms),
+                (FileFlags::Database, RPGMFileType::Rm2kBattleCommands),
+            ] {
+                let txt_name = file_type.txt_filename();
+                let translation_file_path = translation_path.join(txt_name);
+                if self.file_flags.contains(flag) && !skip_translation_file(mode, &translation_file_path) {
+                    let translation = load_translation(mode, &translation_file_path)?;
+                    let data = base
+                        .purge_translation(file_type, translation.as_deref().unwrap_or_default())
+                        .map_err(|e| e.in_translation(txt_name))?;
+                    save_translation(base, &translation_file_path, data, ignore_state)?;
+                    info!("{txt_name}: {}", mode_post_msg(mode));
+                }
+            }
+
+            return Ok(());
         }
 
         // Read unconditionally: even a map-only run needs the database's
@@ -878,11 +1054,8 @@ impl Processor {
         let entries = dir_entries(source_path)?;
         let lmt_path = find_ignoring_case(source_path, "RPG_RT.lmt");
         let lmt_content = read(&lmt_path).map_err(|e| Error::Io(lmt_path, e))?;
-        let mode = map_cache_mode(&mut self.hashes, self.duplicate_mode, base.mode, &lmt_content);
-
         let maps = map_paths(filter_rm2k_maps(entries.iter()))?;
-        let same_count = record_map_count(&mut self.hashes, mode, maps.len());
-        let Some(mode) = shared_map_cache_mode(&mut self.hashes, self.duplicate_mode, mode, &maps, same_count)? else {
+        let Some((mode, same_count)) = self.begin_map_run(base.mode, &lmt_content, &maps)? else {
             return Ok(());
         };
 
@@ -898,90 +1071,27 @@ impl Processor {
         let tree_index = Rm2kTreeIndex::indexed(&tree.value);
         let tree_index = Rm2kTree::new(&tree.value, &tree_index);
 
-        // Decided up front for every map, from the state before any of them is processed.
-        let needs_walk: Vec<bool> = maps
-            .iter()
-            .map(|path| {
-                let filename = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-                base.rm2k_map_needs_walk(Base::parse_map_id(filename), &tree_index)
-            })
-            .collect();
-
-        // The loaders compare against the hashes from before this run, while the sequential stage records
-        // the new ones.
-        let old_hashes = self.hashes.clone();
-        let duplicate_mode = self.duplicate_mode;
-
-        // Reading, parsing and walking a map only borrow the base, so maps load in parallel. On write the walk
-        // also serializes the patched map.
-        let load_chunk = |base: &Base, range: Range<usize>| -> Result<Vec<Loaded<Rm2kMapWalk>>, Error> {
-            load_map_chunk(
-                &maps,
-                &needs_walk,
-                range,
-                duplicate_mode,
-                mode,
-                &old_hashes,
-                |filename, content| base.walk_rm2k_map(Base::parse_map_id(filename), content).map(Some),
-            )
-        };
-
-        let finish_chunk = |done: Vec<(String, Vec<u8>)>| -> Result<(), Error> {
-            done.into_par_iter().try_for_each(|(filename, bytes)| {
+        let all_skipped = self.run_map_chunks(
+            base,
+            mode,
+            &maps,
+            |base, id| base.rm2k_map_needs_walk(id, &tree_index),
+            |base, filename, content| base.walk_rm2k_map(Base::parse_map_id(filename), content).map(Some),
+            |base, id, content, prepared| base.process_parsed_rm2k_map(id, content, &tree_index, prepared),
+            |filename, bytes| {
                 let out_path = output_path.join(filename);
                 write_data_file(&out_path, bytes)
-            })
-        };
-
-        // Recording what the walks found stays sequential and in map order, which keeps the output
-        // identical.
-        let mut all_skipped = true;
-        run_chunked(
-            base,
-            maps.len(),
-            load_chunk,
-            |base, map| {
-                let filename = map.filename;
-                let id = Base::parse_map_id(&filename);
-
-                debug!("{filename}: {pre_msg}", pre_msg = mode_pre_msg(mode));
-
-                // Still processed when skipped, so the existing translation is carried into the maps file.
-                let skipped = record_hash(&mut self.hashes, mode, &filename, map.hash).is_break();
-                all_skipped &= skipped;
-
-                if skipped {
-                    base.skip_maps.insert(id);
-                }
-
-                let bytes = base
-                    .process_parsed_rm2k_map(id, &map.content, &tree_index, map.prepared)
-                    .map_err(|e| e.in_file(&filename))?;
-
-                if skipped {
-                    info!("{filename}: Skipped.");
-                } else {
-                    info!("{filename}: {post_msg}", post_msg = mode_post_msg(mode));
-                }
-
-                Ok(bytes.map(|bytes| (filename, bytes)))
             },
-            finish_chunk,
         )?;
 
-        if !(mode.is_write() || mode.is_append_default() && same_count && all_skipped) {
-            if mode.is_read() && !self.duplicate_mode.is_remove() {
-                prune_removed_map_hashes(&mut self.hashes, &maps);
-            }
-            let contents = match base.finish_rm2k_maps() {
-                ProcessedData::TranslationData(t) => t,
-                ProcessedData::RPGMData(_) => unreachable!(),
-            };
-
-            save_translation(base, &translation_file_path, contents, ignore_state)?;
-        }
-
-        Ok(())
+        self.end_map_run(
+            base,
+            (mode, same_count && all_skipped),
+            &maps,
+            &translation_file_path,
+            ignore_state,
+            Base::finish_rm2k_maps,
+        )
     }
 
     /// Processes the sections of `RPG_RT.ldb` that the file flags select, each with a translation file of its own, and
@@ -1026,8 +1136,8 @@ impl Processor {
                         let data = base
                             .$method(&mut database.value.$($field).+, translation.as_deref())
                             .map_err(|e| {
-                                // Only source text fails to decode, and it comes from the database.
-                                let file = if matches!(e, Error::InvalidText { .. }) {
+                                // Only source text fails to decode or unmapped text fails to encode for the database.
+                                let file = if matches!(e, Error::InvalidText { .. } | Error::UnmappableText { .. }) {
                                     "RPG_RT.ldb"
                                 } else {
                                     concat!($stem, ".txt")
@@ -1074,11 +1184,10 @@ impl Processor {
                     base.game_title().clone_into(&mut self.game_title);
                 }
                 if written {
-                    let mut bytes = Vec::new();
                     let opt = SaveOpt { preserve_header: true };
-
-                    // Writing into a `Vec` is infallible: its `Sink` impl has no error case.
-                    rm2k::file::save_database(&database.value, &mut bytes, engine, opt, database.header).unwrap();
+                    let bytes = rm2k::file::to_vec(|out| {
+                        rm2k::file::save_database(&database.value, out, engine, opt, database.header)
+                    });
 
                     write_data_file(output_file_path, bytes)?;
                 }
@@ -1098,7 +1207,7 @@ fn collect_wolf_maps(directory: &Path, root: &Path, maps: &mut Vec<WolfSource>) 
     for entry in dir_entries(directory)? {
         let path = entry.path();
 
-        if path.is_dir() {
+        if entry.file_type().map_err(|e| Error::Io(path.clone(), e))?.is_dir() {
             collect_wolf_maps(&path, root, maps)?;
         } else if path
             .extension()
@@ -1201,7 +1310,7 @@ fn load_map_chunk<P: Send>(
         .par_iter()
         .zip(&needs_work[range])
         .map(|(path, &needs)| {
-            if !needs && !mode.is_read() {
+            if !needs && (duplicate_mode.is_allow() || !mode.is_read()) {
                 return Ok(Loaded::skipped(path));
             }
 
@@ -1312,13 +1421,11 @@ pub(crate) fn write_data_file(path: &Path, contents: impl AsRef<[u8]>) -> Result
 fn write_file(path: &Path, contents: impl AsRef<[u8]>, sync: bool) -> Result<(), Error> {
     static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
 
-    // Through a link, the file it points to is replaced, and the link stays.
-    let target = path
-        .symlink_metadata()
-        .is_ok_and(|metadata| metadata.is_symlink())
-        .then(|| std::fs::canonicalize(path).ok())
-        .flatten();
-    let path = target.as_deref().unwrap_or(path);
+    // Symlink following/resolution is intentionally omitted and must never be re-added.
+    if path.symlink_metadata().is_ok_and(|metadata| metadata.is_symlink()) {
+        warn!("{}: Target is a symlink. Skipping.", path.display());
+        return Ok(());
+    }
 
     let (temp_path, mut file) = loop {
         let mut temp_path = path.as_os_str().to_owned();
@@ -1330,14 +1437,6 @@ fn write_file(path: &Path, contents: impl AsRef<[u8]>, sync: bool) -> Result<(),
             Err(err) => return Err(Error::Io(PathBuf::from(temp_path), err)),
         }
     };
-
-    // The new file takes over the old one's permissions. Windows only has the read-only flag, which already stops the
-    // rename.
-    #[cfg(unix)]
-    if let Ok(metadata) = std::fs::metadata(path) {
-        // Best effort: some filesystems refuse it, which must not stop the write.
-        let _ = file.set_permissions(metadata.permissions());
-    }
 
     // Sync translations before the rename so a completed rename keeps their data on power loss.
     let written = file
@@ -1429,17 +1528,17 @@ fn read_ignore_file(base: &mut Base, path: &Path) -> Result<Option<u64>, Error> 
 }
 
 struct IgnoreWriteState {
-    written_lines: AtomicUsize,
+    written_lines: Cell<usize>,
     existed: bool,
-    wrote: AtomicBool,
+    wrote: Cell<bool>,
 }
 
 impl IgnoreWriteState {
     fn new(base: &Base, existed: bool) -> Self {
         Self {
-            written_lines: AtomicUsize::new(Self::line_count(base)),
+            written_lines: Cell::new(Self::line_count(base)),
             existed,
-            wrote: AtomicBool::new(false),
+            wrote: Cell::new(false),
         }
     }
 
@@ -1449,16 +1548,16 @@ impl IgnoreWriteState {
 
     fn sync_if_dirty(&self, base: &Base, path: &Path) -> Result<(), Error> {
         let count = Self::line_count(base);
-        if count > self.written_lines.load(Ordering::Relaxed) {
+        if count > self.written_lines.get() {
             write_ignore_file(base, path)?;
-            self.written_lines.store(count, Ordering::Relaxed);
-            self.wrote.store(true, Ordering::Relaxed);
+            self.written_lines.set(count);
+            self.wrote.set(true);
         }
         Ok(())
     }
 
     fn finish(&self, base: &Base, path: &Path) -> Result<(), Error> {
-        if self.existed && !self.wrote.load(Ordering::Relaxed) {
+        if self.existed && !self.wrote.get() {
             write_ignore_file(base, path)?;
         }
         Ok(())
@@ -1557,6 +1656,7 @@ struct Loaded<P> {
     filename: String,
     content: Vec<u8>,
     hash: u64,
+    skipped_unused: bool,
     /// [`None`] when the file is skipped as unchanged, or `prepare` had nothing to do.
     prepared: Option<P>,
 }
@@ -1571,6 +1671,7 @@ impl<P> Loaded<P> {
                 .to_owned(),
             content: Vec::new(),
             hash: 0,
+            skipped_unused: true,
             prepared: None,
         }
     }
@@ -1609,8 +1710,9 @@ impl<P> Loaded<P> {
 
         Ok(Self {
             filename,
-            content,
+            content: if unchanged { Vec::new() } else { content },
             hash,
+            skipped_unused: false,
             prepared,
         })
     }
