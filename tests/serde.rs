@@ -356,7 +356,7 @@ fn xml_reads_direct_translation_element_without_translations_wrapper() {
 
 #[cfg(feature = "serde-xlsx")]
 #[test]
-fn xlsx_import_skips_blank_rows_between_entries() {
+fn xlsx_import_skips_blank_rows() {
     use rvpacker_txt_rs_lib::serde::import_xlsx;
 
     let mut workbook = rust_xlsxwriter::Workbook::new();
@@ -367,13 +367,13 @@ fn xlsx_import_skips_blank_rows_between_entries() {
     {
         sheet.write_string(0, col as u16, header).unwrap();
     }
-    sheet.write_string(1, 0, "translation").unwrap();
-    sheet.write_string(1, 1, "Hello").unwrap();
-    sheet.write_string(1, 2, "1").unwrap();
-    sheet.write_string(1, 3, "Bonjour").unwrap();
-    // Row 2 is left blank on purpose.
-    sheet.write_string(3, 0, "comment").unwrap();
-    sheet.write_string(3, 1, "<!> note").unwrap();
+    // Row 1 (leading) and row 3 (intermediate) are left blank on purpose.
+    sheet.write_string(2, 0, "translation").unwrap();
+    sheet.write_string(2, 1, "Hello").unwrap();
+    sheet.write_string(2, 2, "1").unwrap();
+    sheet.write_string(2, 3, "Bonjour").unwrap();
+    sheet.write_string(4, 0, "comment").unwrap();
+    sheet.write_string(4, 1, "<!> note").unwrap();
 
     let bytes = workbook.save_to_buffer().unwrap();
     assert_eq!(import_xlsx(&bytes).unwrap(), "Hello<#>Bonjour\n<!> note");
@@ -536,8 +536,9 @@ fn xlsx_import_validates_header_cell_types_and_counts() {
 fn xml_import_rejects_stray_text_outside_elements() {
     use rvpacker_txt_rs_lib::serde::import_xml;
 
-    let xml = r#"<entries>stray<entry type="comment"><text>note</text></entry></entries>"#;
-    assert!(import_xml(xml).is_err());
+    let xml = "<entries>stray<comment>note</comment></entries>";
+    let err = import_xml(xml).unwrap_err();
+    assert!(err.to_string().contains("outside of any element"), "{err}");
 }
 
 #[cfg(feature = "serde-xml")]
@@ -567,4 +568,14 @@ fn yaml_import_strips_leading_bom() {
 
     let yaml = "\u{feff}- type: comment\n  text: '<!>hi'\n";
     assert_eq!(import_yaml(yaml).unwrap(), "<!>hi");
+}
+
+#[cfg(feature = "serde-csv")]
+#[test]
+fn csv_import_rejects_bad_header_columns_and_orphan_translation_cells() {
+    use rvpacker_txt_rs_lib::serde::import_csv;
+
+    assert!(import_csv("type,wrong,translation_count\n").is_err());
+    assert!(import_csv("type,source,wrong\n").is_err());
+    assert!(import_csv("type,source,translation_count,translation_1\n,,,orphan\n").is_err());
 }

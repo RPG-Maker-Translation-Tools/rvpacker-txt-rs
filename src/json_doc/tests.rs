@@ -124,6 +124,9 @@ fn rejects_malformed_input() {
         b"1e",
         b"1e+",
         b"\"\\q\"",
+        b"\"\\uZZZZ\"",
+        b"\"unterminated",
+        b"\"raw\x01unterminated",
         b"",
         b"[\"\xff\"]",
     ] {
@@ -133,6 +136,30 @@ fn rejects_malformed_input() {
             String::from_utf8_lossy(bad)
         );
     }
+
+    let Err(invalid_hex) = JsonDoc::parse(br#""\uZZZZ""#.to_vec()) else {
+        panic!("expected invalid escape error");
+    };
+    assert!(invalid_hex.to_string().contains("invalid escape"), "{invalid_hex}");
+
+    let Err(unterminated) = JsonDoc::parse(br#""unterminated"#.to_vec()) else {
+        panic!("expected unterminated string error");
+    };
+    assert!(
+        unterminated.to_string().contains("unterminated string"),
+        "{unterminated}"
+    );
+
+    let Err(ctrl) = JsonDoc::parse(b"\"raw\x01unterminated".to_vec()) else {
+        panic!("expected control character error");
+    };
+    assert!(ctrl.to_string().contains("control character in string"), "{ctrl}");
+}
+
+#[test]
+fn decodes_slash_backspace_and_form_feed_escapes() {
+    let doc = JsonDoc::parse(br#""a\/b\bc\fd""#.to_vec()).unwrap();
+    assert_eq!(doc.as_str(doc.root()), Some("a/b\u{8}c\u{c}d"));
 }
 
 #[test]

@@ -375,7 +375,8 @@ fn find_value_end(bytes: &[u8], from: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::find_plugins_equals;
+    use super::{find_plugins_equals, find_value_end};
+    use crate::{EngineType, Mode, core::Base};
 
     #[test]
     fn find_plugins_equals_skips_identifier_substrings() {
@@ -386,5 +387,31 @@ mod tests {
         let with_suffix = "pluginsfoo = 1; plugins = [{}]";
         let eq_pos = find_plugins_equals(with_suffix).unwrap();
         assert_eq!(&with_suffix[eq_pos..], "= [{}]");
+    }
+
+    #[test]
+    fn find_plugins_equals_and_value_end_handle_escaped_quotes_and_brackets() {
+        let js = r#"var preamble = "quoted \"plugins = []\" \\"; var $plugins = [{"name":"P","parameters":{"t":"a\"b]c"}}];"#;
+        let eq_pos = find_plugins_equals(js).unwrap();
+        assert!(js[eq_pos..].starts_with("= [{\"name\":\"P\""), "{}", &js[eq_pos..]);
+
+        let array_bytes = js.as_bytes();
+        let end = find_value_end(array_bytes, eq_pos + 1).unwrap();
+        assert_eq!(&js[eq_pos + 1..end], r#" [{"name":"P","parameters":{"t":"a\"b]c"}}]"#);
+    }
+
+    #[test]
+    fn empty_plugin_marks_processed_and_filters_this_call_values() {
+        let js = r#"var $plugins = [{"name":"Empty","parameters":{}},{"name":"Calls","parameters":{"fn":"this.setup()","msg":"Visible"}}];"#;
+        let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+        let out = base.process_plugins(js.as_bytes(), None).unwrap().unwrap();
+        let text = String::from_utf8(out.as_ref().to_vec()).unwrap();
+        assert!(text.contains("Visible<#>"), "{text}");
+        assert!(!text.contains("this.setup()"), "{text}");
+
+        let only_empty = r#"var $plugins = [{"name":"Empty","parameters":{}}];"#;
+        let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+        let out = base.process_plugins(only_empty.as_bytes(), None).unwrap().unwrap();
+        assert_eq!(std::str::from_utf8(out.as_ref()).unwrap(), "");
     }
 }

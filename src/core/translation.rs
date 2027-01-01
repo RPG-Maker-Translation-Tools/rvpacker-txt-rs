@@ -1647,3 +1647,26 @@ impl Base {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EngineType, Mode};
+
+    #[test]
+    fn initialize_translation_is_idempotent_when_already_initialized() {
+        let mut base = Base::new(Mode::Write, EngineType::MVMZ);
+        base.initialize_translation(Some("<!>ID<#>1\nHello<#>Hola\n")).unwrap();
+        // A second call (even with None) is a no-op once initialized.
+        base.initialize_translation(None).unwrap();
+        assert!(base.translation.initialized);
+        assert_eq!(
+            base.translation
+                .maps
+                .get(&1)
+                .and_then(|map| map.get("Hello"))
+                .map(|entry| entry.translation.as_ref()),
+            Some("Hola")
+        );
+    }
+}

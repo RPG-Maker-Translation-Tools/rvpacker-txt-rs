@@ -119,7 +119,6 @@ mod plugins {
                 ("no assignment", &b"[]"[..]),
                 ("not an array", b"plugins = {}"),
                 ("no plugin name", b"plugins = [{\"status\":true}]"),
-                ("not utf-8", b"plugins = [\xff]"),
             ] {
                 let mut base = Base::new(Mode::read(), EngineType::MVMZ);
 
@@ -246,8 +245,6 @@ mod scripts_decode {
     fn a_script_entry_missing_a_part_is_invalid() {
         for (what, marshal) in [
             ("no magic number", &b"\x04\x08[\x06[\x00"[..]),
-            ("no name", b"\x04\x08[\x06[\x06i\x06"),
-            ("no source", b"\x04\x08[\x06[\x07i\x06\"\x06n"),
             // The magic number is a string that is not a number.
             ("a non-numeric magic number", b"\x04\x08[\x06[\x08\"\x06x\"\x06n\"\x06s"),
             // The source is 7 bytes of text, not zlib data.

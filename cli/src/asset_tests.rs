@@ -319,7 +319,8 @@ fn m4a_decrypt_without_key_accepts_long_valid_and_rejects_short_corrupt() {
         Some(&dir.path().join("bad_out")),
     )
     .unwrap_err();
-    assert!(!err.to_string().is_empty());
+    let msg = format!("{err:#}");
+    assert!(msg.contains("not RPG Maker data") && msg.contains("corrupted"), "{msg}");
 }
 
 #[test]
@@ -343,14 +344,17 @@ fn extract_key_rejects_empty_system_key_and_corrupt_short_m4a() {
     let system_json = dir.path().join("System.json");
     fs::write(&system_json, r#"{"encryptionKey":""}"#).unwrap();
 
-    assert!(execute(&extract_key_cmd(system_json), dir.path(), None).is_err());
+    let err = execute(&extract_key_cmd(system_json), dir.path(), None).unwrap_err();
+    assert!(err.to_string().contains("encryptionKey"), "{err:#}");
 
     let short_corrupt = dir.path().join("short.m4a_");
     let mut bad = RPGM_HEADER.to_vec();
     bad.extend_from_slice(b"not_m4a!");
     fs::write(&short_corrupt, bad).unwrap();
 
-    assert!(execute(&extract_key_cmd(short_corrupt), dir.path(), None).is_err());
+    let err = execute(&extract_key_cmd(short_corrupt), dir.path(), None).unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(msg.contains("not RPG Maker data") && msg.contains("corrupted"), "{msg}");
 }
 
 #[test]
@@ -389,4 +393,21 @@ fn asset_subcommands_reject_unused_flags() {
     );
     assert!(crate::Cli::try_parse_from(["rvpacker-txt-rs", "asset", "encrypt", "--force"]).is_err());
     assert!(crate::Cli::try_parse_from(["rvpacker-txt-rs", "asset", "decrypt", "--engine", "mv"]).is_err());
+}
+
+#[test]
+fn extract_key_requires_file_argument() {
+    let dir = tempdir().unwrap();
+    let mut processor = Processor {
+        action: AssetAction::ExtractKey,
+        engine: AssetEngine::MV,
+        file: None,
+        global_key_set: false,
+        force: false,
+        input_dir: dir.path(),
+        output_dir: dir.path(),
+        decrypter: Decrypter::new(),
+    };
+    let err = processor.extract_key().unwrap_err();
+    assert!(err.to_string().contains("--file argument is not specified"), "{err}");
 }

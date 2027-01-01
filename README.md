@@ -4,7 +4,7 @@ Extract game dialogue and database text into editable `.txt` files, then rebuild
 
 If you just want to use it on a game, use:
 
-- [Command line interface](./cli/README.md)
+- [Command line interface](https://github.com/RPG-Maker-Translation-Tools/rvpacker-txt-rs/blob/main/cli/README.md)
 - [RPGMTranslate GUI](https://github.com/RPG-Maker-Translation-Tools/rpgmtranslate-qt) - full-blown RPG Maker translation tool.
 
 ## Releases
@@ -63,8 +63,8 @@ Edit the [translation rows](#translation-file-format) between passes. Reuse the 
 
 ### Examples and tests
 
-- [Examples guide](./examples/README.md)
-- [Test guide](./tests/README.md)
+- [Examples guide](https://github.com/RPG-Maker-Translation-Tools/rvpacker-txt-rs/blob/main/examples/README.md)
+- [Test guide](https://github.com/RPG-Maker-Translation-Tools/rvpacker-txt-rs/blob/main/tests/README.md)
 
 ### Choose the source directory
 
@@ -115,7 +115,7 @@ If the game contains a literal marker, choose unused strings with `set_markers` 
 
 To exclude rows, place `.rvpacker-ignore` beside the translations and set `BaseFlags::Ignore` on read.
 
-The [format reference](docs/FORMAT.md) covers variants, duplicate modes, sections and the ignore file.
+The [format reference](https://github.com/RPG-Maker-Translation-Tools/rvpacker-txt-rs/blob/main/docs/FORMAT.md) covers variants, duplicate modes, sections and the ignore file.
 
 ## Support
 
@@ -130,4 +130,4 @@ Even if you don't, we will still continue working on the project anyways.
 
 ## License
 
-Licensed under [WTFPL](https://www.wtfpl.net/).
+Choose [WTFPL](https://www.wtfpl.net/) if you want freedom or [0BSD](https://github.com/RPG-Maker-Translation-Tools/rvpacker-txt-rs/blob/main/LICENSE-0BSD) if you have a lawyer.

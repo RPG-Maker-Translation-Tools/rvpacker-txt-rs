@@ -1071,7 +1071,7 @@ fn rm2k_write_keeps_untranslated_game_title_when_section_exists() {
     let mut loaded = rm2k::file::load_database(&ldb_bytes).unwrap();
     let mut base = Base::new(Mode::Write, EngineType::RM2K);
     base.set_game_title("Hero Quest");
-    let terms = "<!>ID<#>8\n<!>NAME<#>Game Title\nOther<#>Другое";
+    let terms = "<!>ID<#>2\n<!>NAME<#>Game Title\nOther<#>Другое";
 
     base.process_rm2k_terms(&mut loaded.value.terms, Some(terms)).unwrap();
 
@@ -1887,4 +1887,69 @@ fn rm2k_legacy_dialogue_expansion_inserts_before_trailing_blanks() {
         .map(|cmd| cmd.string.as_bytes())
         .collect();
     assert_eq!(lines, vec![b"1".as_slice(), b"2", b"", b""]);
+}
+
+#[test]
+fn rm2k_purge_preserves_skipped_terms_and_game_title() {
+    use rm2k::{Engine, LcfStruct, field::DbStr, rpg::Terms};
+
+    let mut terms = Terms::defaults(Engine::R2K);
+    terms.encounter = DbStr::from_vec(b"Encounter".to_vec());
+
+    // Purge with both Terms (id=1) and Game Title (id=2) skipped.
+    let mut purger = Base::new(Mode::Purge, EngineType::RM2K);
+    purger.skip_events.insert(
+        rvpacker_txt_rs_lib::RPGMFileType::Rm2kTerms,
+        [1, 2].into_iter().collect(),
+    );
+    let terms_txt = "<!>ID<#>1\nEncounter<#>Rencontre\n<!>ID<#>2\n<!>NAME<#>Game Title\nMyGame<#>MonJeu\n";
+    let output = purger.process_rm2k_terms(&mut terms, Some(terms_txt)).unwrap().unwrap();
+    let output = str::from_utf8(output.as_ref()).unwrap();
+    assert!(output.contains("Encounter<#>Rencontre"), "{output}");
+    assert!(output.contains("MyGame<#>MonJeu"), "{output}");
+}
+
+#[test]
+fn rm2k_purge_preserves_skipped_actor() {
+    use rm2k::{
+        Engine, LcfStruct,
+        field::{DbStr, List},
+        rpg::Actor,
+    };
+
+    let mut actor = Actor::defaults(Engine::R2K);
+    actor.id = 1;
+    actor.name = DbStr::from_vec(b"Hero".to_vec());
+    let mut actors = List(vec![actor]);
+    let mut actor_purger = Base::new(Mode::Purge, EngineType::RM2K);
+    actor_purger.skip_events.insert(
+        rvpacker_txt_rs_lib::RPGMFileType::Rm2kActors,
+        std::iter::once(1).collect(),
+    );
+    let actor_txt = "<!>ID<#>1\n<!>NAME<#>Hero\nHero<#>Heros\n";
+    let out = actor_purger
+        .process_rm2k_actors(&mut actors, Some(actor_txt))
+        .unwrap()
+        .unwrap();
+    assert!(
+        String::from_utf8(out.as_ref().to_vec())
+            .unwrap()
+            .contains("Hero<#>Heros")
+    );
+}
+
+#[test]
+fn rm2k_write_keeps_untranslated_game_title_when_section_missing() {
+    use rm2k::{Engine, LcfStruct, field::DbStr, rpg::Terms};
+
+    let mut terms = Terms::defaults(Engine::R2K);
+    terms.encounter = DbStr::from_vec(b"Encounter".to_vec());
+
+    // Write RM2K terms with a set game title that has no section 2 entry: stays unchanged.
+    let mut writer = Base::new(Mode::Write, EngineType::RM2K);
+    writer.set_game_title("KeepTitle");
+    writer
+        .process_rm2k_terms(&mut terms, Some("<!>ID<#>1\nEncounter<#>Rencontre\n"))
+        .unwrap();
+    assert_eq!(writer.game_title(), "KeepTitle");
 }

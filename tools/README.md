@@ -32,9 +32,9 @@ cargo run --release --example corpus_harness -- --only mv --cli target/opt/rvpac
 ```
 
 Flags:
-- `--cli <path>` — path to `rvpacker-txt-rs` CLI binary (defaults to `target/opt/rvpacker-txt-rs[.exe]`).
-- `--only <wolf|mv|mz|xp|vx|vxace>` — run only one corpus.
-- `--limit <N>` — cap games per corpus.
-- `--bench` — measure read/write totals and medians per corpus instead of running the full test matrix.
-- `--fail-fast` — stop on first failure.
-- `--log <path>` — mirror output to a log file.
+- `--cli <path>` - path to `rvpacker-txt-rs` CLI binary (defaults to `target/opt/rvpacker-txt-rs[.exe]`).
+- `--only <wolf|mv|mz|xp|vx|vxace>` - run only one corpus.
+- `--limit <N>` - cap games per corpus.
+- `--bench` - measure read/write totals and medians per corpus instead of running the full test matrix.
+- `--fail-fast` - stop on first failure.
+- `--log <path>` - mirror output to a log file.

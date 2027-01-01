@@ -545,3 +545,62 @@ impl Base {
         Ok(arena)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_scripts_rejects_missing_name_or_source() {
+        let make_entry = |build: &dyn Fn(&mut Arena<'static>) -> Vec<marshal_rs::ValueId>| {
+            let mut arena = Arena::builder();
+            let elems = build(&mut arena);
+            let entry = arena.push_array(&elems).unwrap();
+            let root = arena.push_array(&[entry]).unwrap();
+            arena.set_root(root);
+            arena
+        };
+
+        let missing_name_elem = make_entry(&|a| vec![a.push_fixnum(1)]);
+        assert!(matches!(
+            Base::decode_scripts(&missing_name_elem, missing_name_elem.root(), None),
+            Err(Error::InvalidScripts("an entry has no name"))
+        ));
+
+        let non_bytes_name = make_entry(&|a| vec![a.push_fixnum(1), a.push_fixnum(2)]);
+        assert!(matches!(
+            Base::decode_scripts(&non_bytes_name, non_bytes_name.root(), None),
+            Err(Error::InvalidScripts("an entry has no name"))
+        ));
+
+        let missing_source_elem = make_entry(&|a| vec![a.push_fixnum(1), a.push_string("Main".to_owned())]);
+        assert!(matches!(
+            Base::decode_scripts(&missing_source_elem, missing_source_elem.root(), None),
+            Err(Error::InvalidScripts("an entry has no source"))
+        ));
+
+        let non_bytes_source =
+            make_entry(&|a| vec![a.push_fixnum(1), a.push_string("Main".to_owned()), a.push_fixnum(9)]);
+        assert!(matches!(
+            Base::decode_scripts(&non_bytes_source, non_bytes_source.root(), None),
+            Err(Error::InvalidScripts("an entry has no source"))
+        ));
+    }
+
+    #[test]
+    fn encode_scripts_tags_legacy_vxace_name_with_shift_jis() {
+        // VXAce with non-UTF-8 Shift_JIS write encoding tags the script name with Shift_JIS and round-trips.
+        let scripts = Scripts::new(vec![1], vec!["# 日本語\n".to_owned()], vec!["メイン".to_owned()]);
+        let arena = Base::encode_scripts_for(&scripts, EngineType::VXAce, Some(encoding_rs::SHIFT_JIS)).unwrap();
+        let bytes = marshal_rs::dump(&arena);
+        let reloaded = marshal_rs::load(&bytes).unwrap().into_owned();
+        let name_node = ValueRef::new(&reloaded, reloaded.root())
+            .at(0)
+            .and_then(|entry| entry.at(1))
+            .expect("script name node");
+        assert_eq!(name_node.encoding_name(), Some(b"Shift_JIS".as_slice()));
+        let decoded = Base::decode_scripts(&reloaded, reloaded.root(), Some(encoding_rs::SHIFT_JIS)).unwrap();
+        assert_eq!(decoded.names, vec!["メイン"]);
+        assert_eq!(decoded.contents, vec!["# 日本語\n"]);
+    }
+}

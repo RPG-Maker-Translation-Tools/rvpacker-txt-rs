@@ -767,3 +767,289 @@ fn plugins_relative_single_component_and_dot_paths_resolve_parent_lexically() {
         );
     }
 }
+
+#[test]
+fn write_translation_file_skips_symlink_target() {
+    let root = workspace("symlink-skip");
+    let target = root.join("real.txt");
+    let link = root.join("link.txt");
+    write(&target, "original").unwrap();
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    #[cfg(windows)]
+    if let Err(err) = std::os::windows::fs::symlink_file(&target, &link) {
+        // Unprivileged Windows without Developer Mode refuses symlink creation (ERROR_PRIVILEGE_NOT_HELD = 1314).
+        if err.raw_os_error() == Some(1314) {
+            return;
+        }
+        panic!("symlink_file failed: {err}");
+    }
+
+    rvpacker_txt_rs_lib::processors::write_translation_file(&link, b"overwritten").unwrap();
+    assert!(link.symlink_metadata().unwrap().is_symlink());
+    assert_eq!(read_to_string(&target).unwrap(), "original");
+    assert!(
+        read_dir(&root)
+            .unwrap()
+            .flatten()
+            .all(|entry| !entry.file_name().to_string_lossy().contains(".tmp"))
+    );
+}
+
+#[test]
+fn append_mode_propagates_io_error_when_map_cannot_be_read() {
+    let root = workspace("unreadable-map-append");
+    let source = root.join("data");
+    let translation = root.join("text");
+    create_dir_all(&source).unwrap();
+    copy(mv_data("MapInfos.json"), source.join("MapInfos.json")).unwrap();
+    let map_path = source.join("Map001.json");
+    copy(mv_data("Map001.json"), &map_path).unwrap();
+
+    let mut processor = Processor {
+        mode: Mode::read(),
+        file_flags: FileFlags::Map,
+        duplicate_mode: rvpacker_txt_rs_lib::DuplicateMode::Remove,
+        ..Default::default()
+    };
+    processor
+        .process(EngineType::MVMZ, &source, &translation, None)
+        .unwrap();
+
+    processor.mode = Mode::Read {
+        append: true,
+        force: false,
+    };
+
+    #[cfg(windows)]
+    let _lock = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&map_path)
+            .unwrap()
+    };
+    #[cfg(unix)]
+    let _restore = {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct Restore(PathBuf, std::fs::Permissions);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, self.1.clone());
+            }
+        }
+
+        let orig = std::fs::metadata(&map_path).unwrap().permissions();
+        let mut perms = orig.clone();
+        perms.set_mode(0o000);
+        std::fs::set_permissions(&map_path, perms).unwrap();
+        Restore(map_path.clone(), orig)
+    };
+
+    let result = processor.process(EngineType::MVMZ, &source, &translation, None);
+    assert!(
+        matches!(&result, Err(Error::Io(path, _)) if path == &map_path),
+        "expected Io({map_path:?}), got {result:?}"
+    );
+}
+
+#[test]
+fn purge_wraps_malformed_translation_with_filename() {
+    let root = workspace("purge-in-translation");
+    let source = root.join("src");
+    create_dir_all(&source).unwrap();
+    let bad = "<!>ID<#>1\n<!>ID<#>1\n";
+
+    let cases = [
+        (EngineType::MVMZ, FileFlags::Map, "maps.txt"),
+        (EngineType::MVMZ, FileFlags::Actors, "actors.txt"),
+        (EngineType::Wolf, FileFlags::Database, "database.txt"),
+        (EngineType::RM2K, FileFlags::Database, "terms.txt"),
+    ];
+
+    for (engine, file_flags, filename) in cases {
+        let translation = root.join(format!("{engine:?}-{filename}"));
+        create_dir_all(&translation).unwrap();
+        write(translation.join(filename), bad).unwrap();
+
+        let mut processor = Processor {
+            mode: Mode::Purge,
+            file_flags,
+            ..Default::default()
+        };
+        let err = processor
+            .process(engine, &source, &translation, None)
+            .expect_err("duplicate section id should fail purge");
+        assert!(
+            matches!(&err, Error::InFile { file, .. } if file == filename),
+            "{engine:?} {filename}: expected InFile({filename}), got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn wolf_non_dir_source_skips_cleanly() {
+    let root = workspace("wolf-non-dir");
+    let single_file = root.join("not_a_dir.bin");
+    let tr_dir = root.join("wolf-file-tr");
+    write(&single_file, b"").unwrap();
+    let mut wolf = Processor {
+        mode: Mode::read(),
+        file_flags: FileFlags::Map,
+        ..Default::default()
+    };
+    wolf.process(EngineType::Wolf, &single_file, &tr_dir, None).unwrap();
+    assert!(!tr_dir.join("maps.txt").exists());
+}
+
+fn write_wolf_data_without_project(wolf_data: &Path) {
+    use fenriir::rpg::{
+        bytes::Bytes,
+        database::{Database, Field, Row, Type},
+        map::{Event, Map, Page},
+    };
+
+    create_dir_all(wolf_data.join("MapData")).unwrap();
+    create_dir_all(wolf_data.join("BasicData")).unwrap();
+    let map = Map {
+        is_utf8: false,
+        legacy: false,
+        version: 0x64,
+        unknown2: 0x65,
+        unknown3: Bytes::from(b"none".to_vec()),
+        tileset_id: 0,
+        width: 1,
+        height: 1,
+        unknown4: None,
+        layers: 3,
+        tiles: Bytes::from(vec![0; 12]),
+        events: vec![Event {
+            id: 1,
+            name: Bytes::from(b"EV1".to_vec()),
+            x: 0,
+            y: 0,
+            pages: vec![Page {
+                unknown1: 0,
+                graphic_name: Bytes::default(),
+                graphic_direction: 2,
+                graphic_frame: 1,
+                graphic_opacity: 255,
+                graphic_render_mode: 0,
+                conditions: Bytes::from(vec![0; 37]),
+                movement: Bytes::from(vec![0; 4]),
+                flags: 0,
+                route_flags: 0,
+                route: Vec::new(),
+                commands: vec![fenriir::rpg::command::Command {
+                    kind: fenriir::rpg::command::CommandKind::Message,
+                    args: Vec::new(),
+                    string_args: vec![Bytes::from(b"Hello".to_vec())],
+                    indent: 0,
+                    move_route: None,
+                    terminator: 0,
+                    v35_unknown: Bytes::default(),
+                }],
+                features: 0,
+                shadow_graphic_num: 0,
+                collision_width: 1,
+                collision_height: 1,
+                page_transfer: None,
+            }],
+        }],
+    };
+    write(wolf_data.join("MapData/001.mps"), map.dump()).unwrap();
+    let db = Database {
+        is_utf8: false,
+        version: 0xC4,
+        types: vec![Type {
+            name: Bytes::from(b"items".to_vec()),
+            description: Bytes::default(),
+            fields: vec![Field {
+                name: Bytes::from(b"label".to_vec()),
+                kind: 1,
+                unknown1: Bytes::default(),
+                string_args: Vec::new(),
+                args: Vec::new(),
+                default_value: 0,
+                index_info: 0x07D0,
+            }],
+            rows: vec![Row {
+                name: Bytes::from(b"r".to_vec()),
+                int_values: Vec::new(),
+                string_values: vec![Bytes::from(b"Item".to_vec())],
+            }],
+            trailing_row_names: Vec::new(),
+            extra_index_info: Vec::new(),
+            field_type_list_size: 100,
+            unknown1: 0,
+            unknown2: None,
+            fields_size: 1,
+        }],
+    };
+    // Write .dat without .project: WolfDatabase should skip cleanly.
+    write(wolf_data.join("BasicData/DataBase.dat"), db.dump_dat(false)).unwrap();
+}
+
+#[test]
+fn wolf_missing_project_skips_database_and_caches_maps() {
+    let root = workspace("wolf-missing-proj-cache");
+    let wolf_data = root.join("wolf-data");
+    write_wolf_data_without_project(&wolf_data);
+    let wolf_tr = root.join("wolf-tr");
+    let mut wolf = Processor {
+        mode: Mode::read(),
+        file_flags: FileFlags::Map | FileFlags::Database,
+        ..Default::default()
+    };
+    wolf.process(EngineType::Wolf, &wolf_data, &wolf_tr, None).unwrap();
+    let maps_txt = wolf_tr.join("maps.txt");
+    assert!(maps_txt.is_file());
+    assert!(!wolf_tr.join("database.txt").exists());
+
+    // Re-read unchanged with a sentinel in maps.txt: hash cache must skip rewriting.
+    let sentinel = format!("{}\n<!>SENTINEL\n", read_to_string(&maps_txt).unwrap());
+    write(&maps_txt, &sentinel).unwrap();
+    wolf.mode = Mode::Read {
+        append: true,
+        force: false,
+    };
+    wolf.process(EngineType::Wolf, &wolf_data, &wolf_tr, None).unwrap();
+    assert_eq!(read_to_string(&maps_txt).unwrap(), sentinel);
+    assert!(!wolf_tr.join("database.txt").exists());
+}
+
+#[test]
+fn rm2k3_empty_battle_commands_skips_battlecommands_txt() {
+    let root = workspace("rm2k3-empty-battlecommands");
+    let rm2k3_dir = root.join("rm2k3");
+    create_dir_all(&rm2k3_dir).unwrap();
+    let ldb_bytes = read(fixture("RM2K/RPG_RT.ldb")).unwrap();
+    let mut rm2k_db = rm2k::file::load_database(&ldb_bytes).unwrap();
+    rm2k_db.value.system.ldb_id = 2003;
+    rm2k_db.value.battlecommands.commands.0.clear();
+    let bytes = rm2k::file::to_vec(|out| {
+        rm2k::file::save_database(
+            &rm2k_db.value,
+            out,
+            Engine::R2K3,
+            rm2k::SaveOpt::default(),
+            rm2k_db.header,
+        )
+    });
+    write(rm2k3_dir.join("RPG_RT.ldb"), bytes).unwrap();
+    let rm2k3_tr = root.join("rm2k3-tr");
+    let mut rm2k_proc = Processor {
+        mode: Mode::read(),
+        file_flags: FileFlags::Database,
+        read_encoding: Some(encoding_rs::WINDOWS_1252),
+        ..Default::default()
+    };
+    rm2k_proc
+        .process(EngineType::RM2K, &rm2k3_dir, &rm2k3_tr, None)
+        .unwrap();
+    assert!(rm2k3_tr.join("terms.txt").is_file());
+    assert!(!rm2k3_tr.join("battlecommands.txt").exists());
+}

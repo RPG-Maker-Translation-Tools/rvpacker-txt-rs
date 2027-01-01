@@ -322,9 +322,10 @@ fn other_files_must_be_named_exactly() {
     }
 
     let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
-    let names: Vec<String> = filter_other(entries.iter(), "json")
+    let mut names: Vec<String> = filter_other(entries.iter(), "json")
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
+    names.sort();
 
     assert_eq!(names, ["CommonEvents.json", "Items.json"]);
 }

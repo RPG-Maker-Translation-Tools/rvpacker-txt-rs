@@ -389,3 +389,40 @@ pub fn get_system_title(system_file_content: &str) -> Result<String, Error> {
         .map(Into::into)
         .ok_or(Error::NoTitle)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_ignore_keeps_header_without_separator_verbatim() {
+        let marker = get_ignore_entry_comment();
+        let raw = format!("{marker}\nignored line\n");
+        let map = parse_ignore(&raw, DuplicateMode::Remove, true);
+        let entry = map.get(marker).expect("header without separator kept verbatim");
+        assert!(entry.contains("ignored line"));
+    }
+
+    #[test]
+    fn filter_maps_and_rm2k_maps_skip_wrong_extension_and_digit_length() {
+        let dir = std::env::temp_dir().join(format!("rvpacker_file_filter_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Map001.json"), b"{}").unwrap();
+        std::fs::write(dir.join("Map001.txt"), b"").unwrap();
+        std::fs::write(dir.join("Map01.lmu"), b"").unwrap();
+        std::fs::write(dir.join("Map0001.lmu"), b"").unwrap();
+
+        let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().map(Result::unwrap).collect();
+        let mvmz: Vec<_> = filter_maps(entries.iter(), "json")
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(mvmz, vec!["Map001.json"]);
+
+        let rm2k: Vec<_> = filter_rm2k_maps(entries.iter())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(rm2k, vec!["Map0001.lmu"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

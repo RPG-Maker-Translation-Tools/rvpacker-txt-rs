@@ -187,10 +187,9 @@ fn check(game: &Path, work: &Path) -> Result<String, String> {
 }
 
 #[test]
+#[ignore = "requires WOLF_TEST_GAMES env var"]
 fn real_games_round_trip() {
-    let Ok(games) = std::env::var("WOLF_TEST_GAMES") else {
-        return;
-    };
+    let games = std::env::var("WOLF_TEST_GAMES").expect("WOLF_TEST_GAMES must be set");
     let mut failures = Vec::new();
 
     for (index, game) in games.split(';').filter(|game| !game.is_empty()).enumerate() {

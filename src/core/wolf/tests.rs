@@ -423,21 +423,10 @@ fn wolf_append_purge_and_encoding_selection() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
-fn wolf_preserves_dialogue_with_asset_extension_and_handles_crlf_and_bad_editor_name() {
-    use fenriir::rpg::common_events::{CommonEvent, CommonEvents};
-
-    // 1. Message ending in `.txt` is extracted; database prose with whitespace ending in `.txt` is kept.
+fn wolf_extracts_message_ending_in_txt() {
     let mut map = a_map();
     map.is_utf8 = true;
-    map.events[0].pages[0].commands = vec![
-        command(CommandKind::Message, "Check readme.txt"),
-        command(CommandKind::Message, "Hello\r\nWorld"),
-    ];
-    let mut db = a_database();
-    db.is_utf8 = true;
-    db.types[0].name = Bytes::from(vec![0xff, 0xfe]);
-    db.types[0].rows[0].string_values[0] = bytes("Writes to log.txt");
+    map.events[0].pages[0].commands = vec![command(CommandKind::Message, "Check readme.txt")];
 
     let mut base = crate::core::Base::new(Mode::read(), EngineType::Wolf);
     let (map_out, _) = base
@@ -450,8 +439,17 @@ fn wolf_preserves_dialogue_with_asset_extension_and_handles_crlf_and_bad_editor_
         .unwrap();
     let map_txt = String::from_utf8(map_out.unwrap().as_ref().to_vec()).unwrap();
     assert!(map_txt.contains("Check readme.txt<#>"), "{map_txt}");
+}
 
-    // 2. CRLF source with a CRLF translation does not double `\r`.
+#[test]
+fn wolf_write_crlf_translation_does_not_double_cr() {
+    let mut map = a_map();
+    map.is_utf8 = true;
+    map.events[0].pages[0].commands = vec![
+        command(CommandKind::Message, "Check readme.txt"),
+        command(CommandKind::Message, "Hello\r\nWorld"),
+    ];
+
     let tr = "<!>ID<#>30000\nHello\\#World<#>Bonjour\r\\#Monde\n";
     let mut write_map = crate::core::Base::new(Mode::Write, EngineType::Wolf);
     let (_, written) = write_map
@@ -469,8 +467,15 @@ fn wolf_preserves_dialogue_with_asset_extension_and_handles_crlf_and_bad_editor_
         parsed.events[0].pages[0].commands[1].string_args[0].as_ref(),
         b"Bonjour\r\nMonde"
     );
+}
 
-    // 3. Invalid editor-only type name does not fail Write, and database prose with `.txt` is translated.
+#[test]
+fn wolf_write_ignores_invalid_editor_type_name_and_translates_txt_prose() {
+    let mut db = a_database();
+    db.is_utf8 = true;
+    db.types[0].name = Bytes::from(vec![0xff, 0xfe]);
+    db.types[0].rows[0].string_values[0] = bytes("Writes to log.txt");
+
     let db_tr = "<!>ID<#>0\nWrites to log.txt<#>Journal\n";
     let mut write_db = crate::core::Base::new(Mode::Write, EngineType::Wolf);
     let (_, db_written) = write_db
@@ -496,8 +501,13 @@ fn wolf_preserves_dialogue_with_asset_extension_and_handles_crlf_and_bad_editor_
             .any(|row| row.string_values.iter().any(|val| val == &bytes("Journal"))),
         "expected translated database value 'Journal'"
     );
+}
 
-    // 4. WolfCommonEvents uses per-source write_hits delta (untouched second source isn't rewritten).
+#[test]
+fn wolf_common_events_write_skips_untouched_source() {
+    use fenriir::rpg::common_events::{CommonEvent, CommonEvents};
+
+    // WolfCommonEvents uses per-source write_hits delta (untouched second source isn't rewritten).
     let ce_bytes = CommonEvents {
         is_utf8: true,
         legacy: false,
@@ -736,12 +746,21 @@ fn wolf_identity_translation_skips_write_and_normalizes_lf_crlf() {
 }
 
 #[test]
-fn wolf_is_asset_path_keeps_cjk_prose_and_skips_paths() {
-    assert!(!super::is_asset_path("設定はconfig.txt"));
-    assert!(!super::is_asset_path("セーブはsave.sav"));
-    assert!(super::is_asset_path("Graphics/potion.png"));
-    assert!(super::is_asset_path("SE/use.ogg"));
-    assert!(super::is_asset_path("Picture/背景.png"));
+fn wolf_is_asset_path_handles_prose_and_paths() {
+    for (text, expected) in [
+        ("Graphics/potion.png", true),
+        ("SE/use.ogg", true),
+        ("Picture/背景.png", true),
+        ("Graphics/hero.png", true),
+        ("設定はconfig.txt", false),
+        ("セーブはsave.sav", false),
+        ("foo.xyz", false),
+        ("hello world.png", false),
+        ("dialogue,here.txt", false),
+        ("noextension", false),
+    ] {
+        assert_eq!(super::is_asset_path(text), expected, "{text}");
+    }
 }
 
 #[test]
@@ -820,4 +839,75 @@ fn corrupt_project_error_blames_project_file() {
         .err()
         .unwrap();
     assert!(err.to_string().contains("DataBase.project"), "{err}");
+}
+
+#[test]
+fn corrupt_wolf_files_report_in_file_error_for_every_kind() {
+    let cases = [
+        (
+            crate::RPGMFileType::WolfMap,
+            vec![("MapData/Broken.mps".to_owned(), b"bad".to_vec())],
+            "MapData/Broken.mps",
+        ),
+        (
+            crate::RPGMFileType::WolfCommonEvents,
+            vec![("BasicData/CommonEvent.dat".to_owned(), b"bad".to_vec())],
+            "BasicData/CommonEvent.dat",
+        ),
+        (
+            crate::RPGMFileType::WolfDatabase,
+            vec![
+                ("BasicData/DataBase.dat".to_owned(), b"bad".to_vec()),
+                ("BasicData/DataBase.project".to_owned(), b"bad".to_vec()),
+            ],
+            "BasicData/DataBase.dat",
+        ),
+        (
+            crate::RPGMFileType::WolfSystem,
+            vec![("BasicData/Game.dat".to_owned(), b"bad".to_vec())],
+            "BasicData/Game.dat",
+        ),
+    ];
+
+    for (kind, sources, expected_path) in cases {
+        let mut base = crate::core::Base::new(Mode::read(), EngineType::Wolf);
+        let err = base.fuzz_wolf_files(kind, &sources, None, None).err().unwrap();
+        assert!(
+            matches!(&err, crate::Error::InFile { file, .. } if file == expected_path),
+            "{kind:?}: expected InFile({expected_path}), got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn wolf_db_file_field_skips_multiline_sound_value() {
+    let mut db = a_database();
+    db.types[0].fields.push(Field {
+        name: bytes("slot1_file"),
+        kind: super::FILE_FIELD,
+        unknown1: Bytes::default(),
+        string_args: Vec::new(),
+        args: Vec::new(),
+        default_value: 0,
+        index_info: 0x07D1,
+    });
+    // Multi-line sound asset value is only skipped by `FILE_FIELD` + `picks_file`, not bare `is_asset_path`.
+    db.types[0].rows[0].string_values = vec![bytes("Potion"), bytes("icon.ogg\r\n90\r\n100")];
+    for row in &mut db.types[0].rows[1..] {
+        row.string_values.resize(2, bytes(""));
+    }
+    db.types[0].fields_size = 2;
+
+    let sources = vec![
+        ("BasicData/DataBase.dat".to_owned(), db.dump_dat(false)),
+        ("BasicData/DataBase.project".to_owned(), db.dump_project()),
+    ];
+
+    let mut reader = crate::core::Base::new(Mode::read(), EngineType::Wolf);
+    let (out, _) = reader
+        .fuzz_wolf_files(crate::RPGMFileType::WolfDatabase, &sources, None, None)
+        .unwrap();
+    let txt = String::from_utf8(out.unwrap().as_ref().to_vec()).unwrap();
+    assert!(txt.contains("Potion<#>"), "{txt}");
+    assert!(!txt.contains("icon.ogg"), "{txt}");
 }

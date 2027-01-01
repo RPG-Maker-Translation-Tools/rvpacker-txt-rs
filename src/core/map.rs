@@ -568,3 +568,30 @@ impl Base {
             .unwrap_or_default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EngineType, Mode};
+
+    #[test]
+    fn process_parsed_map_without_mapinfos_returns_maps_not_begun() {
+        let mut base = Base::new(Mode::read(), EngineType::MVMZ);
+        base.file_type = RPGMFileType::Map;
+        let Err(err) = base.process_parsed_map(1, br#"{"events":[]}"#, None) else {
+            panic!("expected MapsNotBegun error");
+        };
+        assert!(matches!(err, Error::MapsNotBegun), "{err:?}");
+    }
+
+    #[test]
+    fn malformed_display_name_comment_does_not_modify_map() {
+        let mapinfos = br#"[null,{"id":1,"name":"Town","order":1}]"#;
+        let map = br#"{"displayName":"Town","events":[]}"#;
+        let translation = "<!>ID<#>1\n<!>NAME<#>Town\n<!>IN-GAME DISPLAYED NAME: no separator here\n";
+        let mut base = Base::new(Mode::Write, EngineType::MVMZ);
+        base.begin_maps(mapinfos, Some(translation)).unwrap();
+        let out = base.process_map("Map001.json", map).unwrap();
+        assert!(out.is_none());
+    }
+}

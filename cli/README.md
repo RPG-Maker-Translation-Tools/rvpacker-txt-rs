@@ -1,4 +1,4 @@
-[README на русском](README-ru.md)
+[README на русском](https://github.com/RPG-Maker-Translation-Tools/rvpacker-txt-rs/blob/main/cli/README-ru.md)
 
 # rvpacker-txt-rs CLI
 
@@ -42,7 +42,7 @@ First floor\#Second floor<#>Primera planta\#Segunda planta
 
 - Leave a translation empty to keep the original. If a row has several translations, the last nonempty one wins.
 - Use `\#` for line breaks. Leave `<!>` comments alone except for the displayed name shown above.
-- For spreadsheet editing, use [`serde`](#edit-translations-in-another-format). See the [full file format](../docs/FORMAT.md#translation-file-format) for section and duplicate rules.
+- For spreadsheet editing, use [`serde`](#edit-translations-in-another-format). See the [full file format](https://github.com/RPG-Maker-Translation-Tools/rvpacker-txt-rs/blob/main/docs/FORMAT.md#translation-file-format) for section and duplicate rules.
 
 ### 3. Build and test
 
@@ -65,7 +65,7 @@ After a game update, run `rvpacker-txt-rs read -r append -i "C:/Game"`. Run a pl
 - `purge` removes untranslated entries. Add `--create-ignore` to collect them in `translation/.rvpacker-ignore`.
 - `read --ignore` excludes matching rows during extraction. Combine with `-r append` for existing files. A missing ignore file counts as empty.
 
-`-r` also accepts `--read-mode` or `--mode`. See the [ignore file syntax](../docs/FORMAT.md#rvpacker-ignore) and [example](../examples/.rvpacker-ignore).
+`-r` also accepts `--read-mode` or `--mode`. See the [ignore file syntax](https://github.com/RPG-Maker-Translation-Tools/rvpacker-txt-rs/blob/main/docs/FORMAT.md#rvpacker-ignore) and [example](https://github.com/RPG-Maker-Translation-Tools/rvpacker-txt-rs/blob/main/examples/.rvpacker-ignore).
 
 ### Choose what to translate
 

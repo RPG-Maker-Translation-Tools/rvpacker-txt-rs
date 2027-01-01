@@ -24,7 +24,7 @@ const ENCODING_FALLBACKS: &[Option<&'static Encoding>] = &[
 const ENCRYPTED_IMAGE_EXTS: &[&str] = &["rpgmvp", "png_"];
 const ENCRYPTED_AUDIO_EXTS: &[&str] = &["rpgmvo", "ogg_", "rpgmvm", "m4a_"];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CorpusKind {
     Wolf,
     Mv,

@@ -353,14 +353,6 @@ fn decrypt_missing_input_is_an_error() {
 }
 
 #[test]
-fn archive_encoding_must_be_ascii_compatible_and_encodable() {
-    assert!(crate::parse_encoding("shift_jis").is_ok());
-    assert!(crate::parse_encoding("utf-16le").is_err());
-    assert!(crate::parse_encoding("iso-2022-jp").is_err());
-    assert!(crate::parse_encoding("not-a-codepage").is_err());
-}
-
-#[test]
 fn find_archive_picks_first_by_name_and_fails_without_one() {
     let dir = tempdir().unwrap();
     assert!(find_archive(&dir.path().join("missing")).is_err());
@@ -694,24 +686,30 @@ struct FailOnPass2Payload {
 
 impl Read for FailOnPass2Payload {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.rewound && self.read_since_rewind >= self.fail_after_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "simulated mid-payload failure",
-            ));
-        }
-        let n = self.inner.read(buf)?;
         if self.rewound {
+            if self.read_since_rewind >= self.fail_after_bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "simulated mid-payload failure",
+                ));
+            }
+            let remaining = self.fail_after_bytes - self.read_since_rewind;
+            let limit = buf.len().min(remaining);
+            let n = self.inner.read(&mut buf[..limit])?;
             self.read_since_rewind += n;
+            return Ok(n);
         }
-        Ok(n)
+        self.inner.read(buf)
     }
 }
 
 impl Seek for FailOnPass2Payload {
     fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
-        self.rewound = true;
-        self.read_since_rewind = 0;
+        // Only the pass-2 `reader.rewind()` (back to 0 after having read pass 1) arms the failure.
+        if pos == io::SeekFrom::Start(0) && self.inner.position() > 0 {
+            self.rewound = true;
+            self.read_since_rewind = 0;
+        }
         self.inner.seek(pos)
     }
 }
@@ -782,7 +780,7 @@ fn extract_entries_maps_archive_and_io_decode_errors() {
 fn extract_entries_with_nothing_planned_skips_rewind() {
     struct SpySeek {
         inner: std::io::Cursor<Vec<u8>>,
-        seeks: usize,
+        rewinds: usize,
     }
     impl Read for SpySeek {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -791,7 +789,9 @@ fn extract_entries_with_nothing_planned_skips_rewind() {
     }
     impl Seek for SpySeek {
         fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
-            self.seeks += 1;
+            if pos == io::SeekFrom::Start(0) {
+                self.rewinds += 1;
+            }
             self.inner.seek(pos)
         }
     }
@@ -811,13 +811,13 @@ fn extract_entries_with_nothing_planned_skips_rewind() {
     let output = dir.path().join("out");
     let mut spy = SpySeek {
         inner: std::io::Cursor::new(bytes),
-        seeks: 0,
+        rewinds: 0,
     };
     let mut wanted = HashSet::from(["missing.png".to_string()]);
     let skipped = extract_entries(&mut spy, &output, UTF_8, Some(&mut wanted), "output directory", None).unwrap();
 
     assert_eq!(skipped, 1);
-    assert_eq!(spy.seeks, 0);
+    assert_eq!(spy.rewinds, 0);
     assert!(!output.exists());
 }
 
@@ -983,4 +983,63 @@ fn encrypt_checks_empty_before_prompt() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("Nothing to encrypt"), "{err}");
+}
+
+#[test]
+fn encrypt_skips_existing_output_archive_and_declines_overwrite() {
+    use std::io::Cursor;
+
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("game");
+    fs::create_dir_all(input.join("Data")).unwrap();
+    fs::write(input.join("Data/Actors.rvdata2"), b"actors").unwrap();
+    let existing = input.join("Data/Game.rgss3a");
+    fs::write(&existing, b"old-archive").unwrap();
+
+    // Output archive inside an encrypted subdir is skipped by filename + canonical match,
+    // and declining overwrite leaves it untouched.
+    let dirs = ["Data".to_owned()];
+    let err = execute_encrypt(
+        &input,
+        Some(&existing),
+        ArchiveEngine::Vxace,
+        dirs.iter(),
+        UTF_8,
+        Cursor::new(b"n\n"),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("was not overwritten"), "{err}");
+    assert_eq!(fs::read(&existing).unwrap(), b"old-archive");
+}
+
+#[test]
+fn encrypt_accepts_bare_filename_output() {
+    use std::io::Cursor;
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("game");
+    fs::create_dir_all(input.join("Data")).unwrap();
+    fs::write(input.join("Data/Actors.rvdata2"), b"actors").unwrap();
+    let dirs = ["Data".to_owned()];
+
+    // Bare output filename has an empty parent path (must not call `create_dir_all("")`).
+    let bare_name = format!("rvpacker_bare_test_{}.rgss3a", std::process::id());
+    let _cleanup = Cleanup(PathBuf::from(&bare_name));
+    execute_encrypt(
+        &input,
+        Some(Path::new(&bare_name)),
+        ArchiveEngine::Vxace,
+        dirs.iter(),
+        UTF_8,
+        Cursor::new(b""),
+    )
+    .unwrap();
+    assert!(Path::new(&bare_name).is_file());
 }

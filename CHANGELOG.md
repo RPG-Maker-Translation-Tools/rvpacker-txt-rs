@@ -1,3 +1,15 @@
+## Unreleased
+
+## 20.1.1
+
+### Changed
+
+- Licensed under `WTFPL OR 0BSD`, at your option, instead of WTFPL only.
+
+### Fixed
+
+- Fixed UPX in CI producing shit non-working MSVC binary.
+
 ## 20.1.0
 
 ### Added

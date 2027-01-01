@@ -663,18 +663,23 @@ mod dirs {
     }
 
     #[test]
-    fn write_rm2k_skips_database_directory_and_matches_lowercase_names() {
-        let dir = workspace("rm2k-dir-and-case");
-        let source = rm2k_project(&dir, true);
-        let json = dir.join("json");
-        let out_dir_case = dir.join("out-dir");
-        let out_lower = dir.join("out-lower");
+    fn write_rm2k_skips_database_directory() {
+        let dir = workspace("rm2k-dir");
+        let out_dir = dir.join("out-dir");
 
         // Subdirectory named `RPG_RT.ldb.json` is skipped instead of failing with I/O error.
         let fake = dir.join("fake");
         create_dir_all(fake.join("RPG_RT.ldb.json")).unwrap();
-        write_rm2k(&fake, &out_dir_case).expect("subdirectory must be skipped");
-        assert!(!out_dir_case.join("RPG_RT.ldb").exists());
+        write_rm2k(&fake, &out_dir).expect("subdirectory must be skipped");
+        assert!(!out_dir.join("RPG_RT.ldb").exists());
+    }
+
+    #[test]
+    fn write_rm2k_matches_lowercase_names() {
+        let dir = workspace("rm2k-lower");
+        let source = rm2k_project(&dir, true);
+        let json = dir.join("json");
+        let out_lower = dir.join("out-lower");
 
         // Lowercase JSON names are discovered by `write_rm2k`.
         generate_rm2k(&source, &json, false).unwrap();
@@ -768,4 +773,37 @@ fn scripts_round_trip_preserves_trailing_lone_cr() {
     let arena = marshal_rs::load(&rewritten).unwrap().into_owned();
     let decoded = Base::decode_scripts(&arena, arena.root(), None).unwrap();
     assert_eq!(decoded.contents[0], "puts 1\r");
+}
+
+#[test]
+fn write_file_for_round_trips_save_arena_array_across_engines() {
+    use rvpacker_txt_rs_lib::json::write_file_for;
+
+    let mut save_stream = vec![4, 8];
+    save_stream.extend(b"[\x06i\x07");
+    let double_save = save_stream.repeat(2);
+    let save_json = generate_file(&double_save, "Saves/Save01.rvdata2", None).unwrap();
+
+    for engine in [EngineType::XP, EngineType::VX, EngineType::VXAce] {
+        let round_tripped = write_file_for(&save_json, engine).unwrap();
+        let first_len = marshal_rs::dump(&marshal_rs::load(&save_stream).unwrap().into_owned()).len();
+        let (first, rest) = round_tripped.split_at(first_len);
+        let first_arena = marshal_rs::load(first).unwrap();
+        let rest_arena = marshal_rs::load(rest).unwrap();
+        assert_eq!(marshal_rs::ValueRef::root(&first_arena).len(), 1, "{engine:?}");
+        assert_eq!(marshal_rs::ValueRef::root(&rest_arena).len(), 1, "{engine:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rm2k_duplicate_map_id_is_rejected() {
+    let root = workspace("rm2k-dup-map");
+    let dir = root.join("game");
+    create_dir_all(&dir).unwrap();
+    write_file_to(dir.join("Map0001.lmu"), b"").unwrap();
+    write_file_to(dir.join("map0001.lmu"), b"").unwrap();
+
+    let err = rvpacker_txt_rs_lib::json::generate_rm2k(&dir, root.join("json"), true).unwrap_err();
+    assert!(matches!(err, Error::DuplicateMap(1)), "{err:?}");
 }

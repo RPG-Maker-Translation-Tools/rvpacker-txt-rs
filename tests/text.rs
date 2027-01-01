@@ -552,6 +552,17 @@ mod translation_sections {
             .unwrap()
             .unwrap();
         assert_eq!(text(&purged), "<!>ID<#>1\nN<#>TN\nnot a line\nD<#>TD");
+
+        let mut writer = Base::new(Mode::Write, EngineType::MVMZ);
+        let written = writer
+            .process_other("Items.json", game.as_bytes(), Some(existing))
+            .unwrap()
+            .unwrap();
+        assert!(
+            text(&written).contains("TN") && text(&written).contains("TD"),
+            "{}",
+            text(&written)
+        );
     }
 
     #[test]
@@ -1066,27 +1077,135 @@ mod append_stable {
     }
 
     #[test]
-    fn xp() {
-        append_changes_nothing("RMXP", "Data", EngineType::XP, FileFlags::all());
+    fn all_engines() {
+        for (dir, data, engine, file_flags) in [
+            ("RMXP", "Data", EngineType::XP, FileFlags::all()),
+            ("RMVX", "Data", EngineType::VX, FileFlags::all()),
+            ("RMVXACE", "Data", EngineType::VXAce, FileFlags::all()),
+            ("RMMV", "data", EngineType::MVMZ, FileFlags::all()),
+            ("RMMZ", "data", EngineType::MVMZ, FileFlags::all() & !FileFlags::Scripts),
+        ] {
+            append_changes_nothing(dir, data, engine, file_flags);
+        }
+    }
+}
+
+mod translation_edge_cases {
+    use rvpacker_txt_rs_lib::{DuplicateMode, EngineType, Mode, core::Base, types::Scripts};
+
+    fn text(data: &rvpacker_txt_rs_lib::ProcessedData) -> String {
+        String::from_utf8(data.as_ref().to_vec()).unwrap()
     }
 
     #[test]
-    fn vx() {
-        append_changes_nothing("RMVX", "Data", EngineType::VX, FileFlags::all());
+    fn skipped_section_with_metadata_or_comments_only_survives_append_and_purge() {
+        let mapinfos = br#"[null,{"id":1,"name":"Town","order":1},{"id":2,"name":"Skip","order":2}]"#;
+        let translation = "<!>ID<#>1\n<!>NAME<#>Town\nHello<#>Bonjour\n<!>ID<#>2\n<!>NAME<#>Skip\n<!> user comment\n";
+
+        for mode in [
+            Mode::Read {
+                append: true,
+                force: true,
+            },
+            Mode::Purge,
+        ] {
+            let mut base = Base::new(mode, EngineType::MVMZ);
+            base.skip_maps.insert(2);
+            base.begin_maps(mapinfos, Some(translation)).unwrap();
+            base.process_map("Map002.json", br#"{"events":[]}"#).unwrap();
+            let out = text(&base.finish_maps());
+            assert!(
+                out.contains("<!>ID<#>2\n<!>NAME<#>Skip\n<!> user comment"),
+                "{mode:?}: {out}"
+            );
+        }
     }
 
     #[test]
-    fn vx_ace() {
-        append_changes_nothing("RMVXACE", "Data", EngineType::VXAce, FileFlags::all());
+    fn repeated_source_empty_later_copy_keeps_existing_translation() {
+        let items = br#"[null,{"id":1,"name":"Potion","description":"Desc"}]"#;
+        let translation = "<!>ID<#>1\n<!>NAME<#>Potion\nPotion<#>Keep\nPotion<#>\n";
+
+        let mut appender = Base::new(
+            Mode::Read {
+                append: true,
+                force: true,
+            },
+            EngineType::MVMZ,
+        );
+        let output = text(
+            &appender
+                .process_other("Items.json", items, Some(translation))
+                .unwrap()
+                .unwrap(),
+        );
+        assert!(output.contains("Potion<#>Keep"), "{output}");
     }
 
     #[test]
-    fn mv() {
-        append_changes_nothing("RMMV", "data", EngineType::MVMZ, FileFlags::all());
+    fn purge_preserves_top_level_comment_when_section_has_no_entries() {
+        let items = br#"[null,{"id":1,"name":"Potion","description":"Desc"}]"#;
+        let mut purger = Base::new(Mode::Purge, EngineType::MVMZ);
+        let output = text(
+            &purger
+                .process_other(
+                    "Items.json",
+                    items,
+                    Some("<!>ID<#>1\n<!>NAME<#>Potion\n<!> top comment\n"),
+                )
+                .unwrap()
+                .unwrap(),
+        );
+        assert!(output.contains("<!> top comment"), "{output}");
     }
 
     #[test]
-    fn mz() {
-        append_changes_nothing("RMMZ", "data", EngineType::MVMZ, FileFlags::all() & !FileFlags::Scripts);
+    fn ids_by_name_handles_fallback_pop_and_unnamed_section() {
+        let scripts = Scripts::new(
+            vec![1, 2],
+            vec!["a = \"One\"\n".to_owned(), "b = \"Two\"\n".to_owned()],
+            vec!["Custom".to_owned(), String::new()],
+        );
+        let raw = marshal_rs::dump(&Base::encode_scripts(&scripts));
+        // Section 5 holds the name "Custom" (position != id -> fallback pop),
+        // section 2 is unnamed (matches the second unnamed script at position 2).
+        let translation = "<!>ID<#>2\nTwo<#>Deux\n<!>ID<#>5\n<!>NAME<#>Custom\nOne<#>Un\n";
+
+        let mut base = Base::new(
+            Mode::Read {
+                append: true,
+                force: true,
+            },
+            EngineType::VXAce,
+        );
+        let out = text(&base.process_scripts(&raw, Some(translation)).unwrap().unwrap());
+        assert!(out.contains("<!>ID<#>5\n<!>NAME<#>Custom\nOne<#>Un"), "{out}");
+        assert!(out.contains("<!>ID<#>2\nTwo<#>Deux"), "{out}");
+    }
+
+    #[test]
+    fn allow_dup_append_with_multi_block_map_events_keeps_lines() {
+        let mapinfos = br#"[null,{"id":1,"name":"Town","order":1}]"#;
+        let map = br#"{"events":[null,{"id":1,"name":"EV1","pages":[{"list":[{"code":401,"parameters":["A"]},{"code":0,"parameters":[]}]}]},{"id":2,"name":"EV2","pages":[{"list":[{"code":401,"parameters":["A"]},{"code":0,"parameters":[]}]}]}]}"#;
+        let translation = "<!>ID<#>1\n<!>NAME<#>Town\n<!>ORDER<#>1\n<!>EVENT ID<#>1\nA<#>TA\n<!>EVENT ID<#>2\nA<#>TB\n";
+
+        let mut base = Base::new(
+            Mode::Read {
+                append: true,
+                force: true,
+            },
+            EngineType::MVMZ,
+        );
+        base.duplicate_mode = DuplicateMode::Allow;
+        base.map_events = true;
+        base.begin_maps(mapinfos, Some(translation)).unwrap();
+        base.process_map("Map001.json", map).unwrap();
+        let out = text(&base.finish_maps());
+        assert_eq!(
+            out,
+            "<!>ID<#>1\n<!>NAME<#>Town\n<!>ORDER<#>1\n\
+             <!>EVENT ID<#>1\n<!>EVENT NAME<#>EV1\n<!>EVENT POS<#>0,0\nA<#>TA\n\
+             <!>EVENT ID<#>2\n<!>EVENT NAME<#>EV2\n<!>EVENT POS<#>0,0\nA<#>TB"
+        );
     }
 }

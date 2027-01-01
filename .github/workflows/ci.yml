@@ -227,7 +227,7 @@ jobs:
       CC: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang' }}
       CXX: ${{ startsWith(matrix.os, 'windows') && 'cl' || 'clang++' }}
       CARGO_ABOUT_TAG: '0.9.3'
-      UPX_VERSION: '5.0.2'
+      UPX_VERSION: '5.3.1'
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -237,7 +237,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
             ext: tar.xz
             upx: amd64_linux.tar.xz
-            upx_sha256: ddc2654063fe4dc80d95b420788494e4db078ebb01a650692d623b5a9906e61e
+            upx_sha256: a559745c9de96101f77cab4a71c396556181b748fcade73e51cc5a6268dcecad
             about: x86_64-unknown-linux-musl
             about_sha256: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
             rustflags: -Clinker=clang-20 -Clinker-features=-lld -Clink-arg=-fuse-ld=lld
@@ -245,7 +245,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             ext: 7z
             upx: win64.zip
-            upx_sha256: 1cff6d6ee01c404d4a1ae56003056bd4cfa28d0a5cea1d0950daaf872a4facc9
+            upx_sha256: 9ff51d1646153b33e8c595b02a4f042fe76be6e7f0abcb752918373ac1f9af04
             about: x86_64-pc-windows-msvc
             about_sha256: 9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02
             rustflags: -Ctarget-feature=+crt-static
@@ -337,13 +337,14 @@ jobs:
             bin="rvpacker-txt-rs.exe"
           fi
           mkdir dist
-          cp "target/${{ matrix.target }}/opt/$bin" LICENSE.md dist/
+          cp "target/${{ matrix.target }}/opt/$bin" LICENSE-WTFPL LICENSE-0BSD dist/
           (cd cli && cargo about generate --locked --features gxhash --target ${{ matrix.target }} about.hbs -o ../dist/THIRD-PARTY-NOTICE.md)
           upx --best --lzma --brute --ultra-brute --compress-exports=0 "dist/$bin"
+          "dist/$bin" --version
           if [[ "$RUNNER_OS" == "Windows" ]]; then
-            (cd dist && 7z a -t7z -m0=lzma2 -mx=9 "../rvpacker-txt-rs-cli-${{ matrix.target }}.7z" "$bin" LICENSE.md THIRD-PARTY-NOTICE.md)
+            (cd dist && 7z a -t7z -m0=lzma2 -mx=9 "../rvpacker-txt-rs-cli-${{ matrix.target }}.7z" "$bin" LICENSE-WTFPL LICENSE-0BSD THIRD-PARTY-NOTICE.md)
           else
-            tar -cJf "rvpacker-txt-rs-cli-${{ matrix.target }}.tar.xz" -C dist "$bin" LICENSE.md THIRD-PARTY-NOTICE.md
+            tar -cJf "rvpacker-txt-rs-cli-${{ matrix.target }}.tar.xz" -C dist "$bin" LICENSE-WTFPL LICENSE-0BSD THIRD-PARTY-NOTICE.md
           fi
       - uses: actions/upload-artifact@v7
         with:
@@ -373,6 +374,7 @@ jobs:
         with:
           workspaces: .
       - run: cargo doc --locked --no-deps --target-dir target/core-docs -p rvpacker-txt-rs-lib ${{ matrix.features }}
+      - run: cargo test --locked --doc -p rvpacker-txt-rs-lib ${{ matrix.features }}
 
   examples:
     runs-on: ubuntu-24.04

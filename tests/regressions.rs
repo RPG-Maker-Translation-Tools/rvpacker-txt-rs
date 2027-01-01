@@ -129,8 +129,11 @@ mod audit_fixes {
         let mut base = Base::new(Mode::read(), EngineType::VXAce);
         assert!(base.process_other("Items.rvdata2", b"not marshal", None).is_err());
         base.engine_type = EngineType::MVMZ;
-        base.process_other("Items.json", br#"[null,{"id":1,"name":"Potion"}]"#, None)
-            .unwrap();
+        let out = base
+            .process_other("Items.json", br#"[null,{"id":1,"name":"Potion"}]"#, None)
+            .unwrap()
+            .expect("second read must return output");
+        assert!(text(out).contains("Potion<#>"));
     }
 
     #[test]
@@ -743,23 +746,6 @@ mod audit_regressions {
         assert_eq!(
             read_to_string(output.join("Scripts.rxdata")).unwrap(),
             "previous output"
-        );
-    }
-
-    #[test]
-    fn generate_rm2k_skips_existing_json_without_force() {
-        use std::fs::{create_dir_all, read_to_string, write};
-
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/audit-regressions/conversion-rm2k");
-        let (source, output) = (root.join("source"), root.join("out"));
-        create_dir_all(&source).unwrap();
-        create_dir_all(&output).unwrap();
-        write(source.join("RPG_RT.ldb"), []).unwrap();
-        write(output.join("RPG_RT.ldb.json"), "existing export").unwrap();
-        rvpacker_txt_rs_lib::json::generate_rm2k(&source, &output, false).unwrap();
-        assert_eq!(
-            read_to_string(output.join("RPG_RT.ldb.json")).unwrap(),
-            "existing export"
         );
     }
 

@@ -265,6 +265,8 @@ fn database_skip_is_accepted_on_rm2k() {
 
     let read = run(&cli(&game, &out, &["read", "--skip-files", "database"]));
     assert!(read.status.success(), "{}", stderr(&read));
+    assert!(!out.join("translation/terms.txt").exists());
+    assert!(!out.join("translation/battlecommands.txt").exists());
 }
 
 #[test]

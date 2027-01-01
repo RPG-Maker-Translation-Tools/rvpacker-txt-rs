@@ -189,6 +189,7 @@ fn resolve_file_type_maps_names_per_engine() {
 fn parse_encoding_requires_an_ascii_compatible_codepage() {
     assert!(parse_encoding("shift_jis").is_ok());
     assert!(parse_encoding("utf-16le").is_err());
+    assert!(parse_encoding("iso-2022-jp").is_err());
     assert!(parse_encoding("not-a-codepage").is_err());
 }
 
@@ -997,4 +998,156 @@ fn archive_decrypt_rejects_empty_file_segments() {
             "{value:?}"
         );
     }
+}
+
+#[test]
+fn read_ini_title_handles_missing_rm2k_ini_and_non_rm2k_fallback() {
+    let root = tempdir().unwrap();
+
+    // RM2K with missing RPG_RT.ini.
+    let rm2k_dir = root.path().join("rm2k");
+    create_dir_all(&rm2k_dir).unwrap();
+    write(rm2k_dir.join("RPG_RT.ldb"), b"").unwrap();
+    write(rm2k_dir.join("RPG_RT.lmt"), b"").unwrap();
+    let mut cli = parse_cli(&rm2k_dir, &["read"]);
+    let mut start = Instant::now();
+    let session = Session::new(&mut cli, &mut start).unwrap();
+    let err = session.read_ini_title().unwrap_err();
+    assert!(err.to_string().contains("RPG_RT.ini"), "{err:#}");
+
+    // Non-RM2K engine (XP) without Game.ini falls back to RPG_RT.ini.
+    let xp_dir = root.path().join("xp");
+    create_dir_all(xp_dir.join("Data")).unwrap();
+    write(xp_dir.join("Data/System.rxdata"), b"").unwrap();
+    write(xp_dir.join("RPG_RT.ini"), b"[RPG_RT]\nGameTitle=Fallback\n").unwrap();
+    let mut cli = parse_cli(&xp_dir, &["read"]);
+    let session = Session::new(&mut cli, &mut start).unwrap();
+    assert_eq!(session.read_ini_title().unwrap(), b"Fallback");
+}
+
+#[test]
+fn map_events_allowed_on_append_read_mode() {
+    let root = tempdir().unwrap();
+    let game = mv_game(root.path());
+    write(
+        game.join("data/Items.json"),
+        r#"[null,{"id":1,"name":"Potion","description":"","note":""}]"#,
+    )
+    .unwrap();
+    let skip = "map,actors,armors,classes,commonevents,enemies,plugins,skills,states,system,troops,weapons";
+
+    let mut cli = parse_cli(&game, &["read", "-s", skip]);
+    let mut start = Instant::now();
+    let mut session = Session::new(&mut cli, &mut start).unwrap();
+    let Command::Read(args) = cli.command else {
+        unreachable!()
+    };
+    session.execute_read(args, std::io::empty()).unwrap();
+
+    // Passing --map-events with `-r append` must succeed even though initial read had map_events = false.
+    let mut cli2 = parse_cli(&game, &["read", "-r", "append", "--map-events", "-s", skip]);
+    let mut session2 = Session::new(&mut cli2, &mut start).unwrap();
+    let Command::Read(args2) = cli2.command else {
+        unreachable!()
+    };
+    session2.execute_read(args2, std::io::empty()).unwrap();
+}
+
+#[test]
+fn rm2k_write_reports_context_when_ini_title_update_fails() {
+    let root = tempdir().unwrap();
+    let rm2k_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/RM2K");
+    let game = root.path().join("rm2k");
+    create_dir_all(&game).unwrap();
+    for name in ["RPG_RT.ldb", "RPG_RT.lmt"] {
+        std::fs::copy(rm2k_src.join(name), game.join(name)).unwrap();
+    }
+    write(game.join("RPG_RT.ini"), b"[RPG_RT]\r\nGameTitle=OldTitle\r\n").unwrap();
+
+    let mut cli = parse_cli(
+        &game,
+        &[
+            "--read-encoding",
+            "windows-1252",
+            "read",
+            "--use-ini-title",
+            "-s",
+            "map,actors,classes,commonevents,enemies,items,skills,states,troops",
+        ],
+    );
+    let mut start = Instant::now();
+    let mut session = Session::new(&mut cli, &mut start).unwrap();
+    let Command::Read(read_args) = cli.command else {
+        unreachable!()
+    };
+    session.execute_read(read_args, std::io::empty()).unwrap();
+
+    let terms_path = session.translation_path.join("terms.txt");
+    let terms = std::fs::read_to_string(&terms_path).unwrap();
+    // Inject a newline in the translated title so `write_rm2k_title` rejects it after game files were written.
+    write(&terms_path, terms.replace("OldTitle<#>", r"OldTitle<#>New\#Line")).unwrap();
+
+    let mut write_cli = parse_cli(
+        &game,
+        &[
+            "--read-encoding",
+            "windows-1252",
+            "write",
+            "-s",
+            "map,actors,classes,commonevents,enemies,items,skills,states,troops",
+        ],
+    );
+    let write_session = Session::new(&mut write_cli, &mut start).unwrap();
+    let Command::Write(write_args) = write_cli.command else {
+        unreachable!()
+    };
+    let err = write_session.execute_write(write_args).unwrap_err();
+    assert!(err.to_string().contains("game files were already written"), "{err:#}");
+}
+
+#[test]
+fn serde_export_names_malformed_file_and_skips_dirs_and_wrong_ext() {
+    let root = tempdir().unwrap();
+    let game = mv_game(root.path());
+    let mut cli = parse_cli(&game, &["serde", "export", "json"]);
+    let mut start = Instant::now();
+    let session = Session::new(&mut cli, &mut start).unwrap();
+    create_dir_all(&session.translation_path).unwrap();
+    create_dir_all(session.translation_path.join("subdir.txt")).unwrap();
+    write(session.translation_path.join("notes.md"), "ignored").unwrap();
+    let bad = session.translation_path.join("broken.txt");
+    write(&bad, "<!>ID<#>1\nA<#>1<#>2\n").unwrap();
+
+    // `export_json` treats lines generically, so verify `collect_serde_files` skips dir/wrong ext and wraps errors.
+    let visited = std::cell::RefCell::new(Vec::new());
+    collect_serde_files(
+        &session.translation_path,
+        "txt",
+        &session.output_dir.join("serde"),
+        "json",
+        |path| {
+            visited.borrow_mut().push(path.to_path_buf());
+            Ok(Vec::new())
+        },
+    )
+    .unwrap();
+    assert_eq!(visited.into_inner(), vec![bad.clone()]);
+
+    let err = collect_serde_files(
+        &session.translation_path,
+        "txt",
+        &session.output_dir.join("serde"),
+        "json",
+        |path| Err(anyhow!("{}: bad input", path.display())),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("broken.txt"), "{err:#}");
+
+    // Also exercise `execute_serde` export on a non-UTF-8 `.txt` file to hit line 1265 error context.
+    write(&bad, b"\xff\xfe").unwrap();
+    let Command::Serde { subcommand } = cli.command else {
+        unreachable!()
+    };
+    let err = session.execute_serde(&subcommand).unwrap_err();
+    assert!(err.to_string().contains("broken.txt"), "{err:#}");
 }
